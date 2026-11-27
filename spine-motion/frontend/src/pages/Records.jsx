@@ -1,0 +1,433 @@
+import React, { useState } from 'react';
+import Calendar from '../components/Calendar';
+import { canView, canWrite } from '../services/permissions';
+import { Link } from 'react-router-dom';
+import modules from '../services/modules.json';
+import { api, today, money } from '../services/api';
+import { APPOINTMENT_SERVICE_NAMES, appointmentPayload } from '../services/appointmentServices';
+import { clinicScheduleForDate, isClinicAppointmentTime } from '../services/appointmentSchedule';
+import { filterPatients } from '../services/patientSearch';
+import { useData, Heading, Modal, Display, Status } from '../components/Common';
+const statusField = { key: 'status', label: 'Status', type: 'text' };
+const titles = {
+    patients: 'Register patient', appointments: 'Create appointment', bills: 'Create bill', payments: 'Record payment', notes: 'New session note', programs: 'Assign exercise', messages: 'Send message', income: 'Record income', expenses: 'Record expense', users: 'Create account'
+};
+export default function Records({ module, user }) {
+    const m = modules[module], patient = user.role === 'PATIENT', owner = user.role === 'OWNER';
+    // Load this module and the related records used by dropdown fields.
+    const refsNeeded = [...new Set(m.fields.filter(f => f.type === 'ref').map(f => f.ref))];
+    const paths = [...new Set([module, ...refsNeeded.filter(t => canView(user, t))])].map(x => '/records/' + x);
+    const { data, error, loading, refresh } = useData(paths);
+    const records = data['/records/' + module] || [];
+    const refs = Object.fromEntries(refsNeeded.map(t => [t, data['/records/' + t] || []]));
+    const [q, setQ] = useState(''), [status, setStatus] = useState(''), [start, setStart] = useState(''), [end, setEnd] = useState(''), [form, setForm] = useState(null), [detail, setDetail] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [patientSearch, setPatientSearch] = useState(''), [patientResultsOpen, setPatientResultsOpen] = useState(false), [activePatientIndex, setActivePatientIndex] = useState(-1);
+    const [deleteTarget, setDeleteTarget] = useState(null), [deleteStep, setDeleteStep] = useState(0), [deletePhrase, setDeletePhrase] = useState(''), [deleteBusy, setDeleteBusy] = useState(false), [deleteError, setDeleteError] = useState(''), [deleteSuccess, setDeleteSuccess] = useState('');
+    const appointmentSchedule = module === 'appointments' && form
+        ? clinicScheduleForDate(form.visit_date)
+        : null;
+    const patientMatches = filterPatients(refs.patients || [], patientSearch);
+    let visible = m.fields.filter(f => ![
+        'password', 'instructions', 'subjective', 'objective', 'assessment', 'plan', 'template', 'description', 'reason', 'meeting_link', 'address', 'consent_date'
+    ].includes(f.key));
+    if (module === 'bills')
+        visible = [...visible.filter(f => f.key !== 'discount'), { key: 'paid', label: 'Paid', type: 'number' }, { key: 'balance', label: 'Balance', type: 'number' }, statusField];
+    if (module === 'messages')
+        visible = [{ key: 'sender', label: 'Sender', type: 'text' }, ...visible, { key: 'created_at', label: 'Sent', type: 'text' }];
+    if (patient)
+        visible = visible.filter(f => f.key !== 'patient_id');
+    const dateField = m.fields.find(f => f.type === 'date')?.key;
+    // Apply keyword, status, and date-range filters.
+    const rows = records.filter(r => (!q || JSON.stringify(r).toLowerCase().includes(q.toLowerCase()) || visible.some(f => f.type === 'ref' && (refs[f.ref] || []).some(x => String(x.id) === String(r[f.key]) && String(x.name || '').toLowerCase().includes(q.toLowerCase())))) && (!status || r.status === status) && (!start || String(r[dateField]) >= start) && (!end || String(r[dateField]) <= end));
+    // Control which actions appear in the UI. The API also checks permissions.
+    const writable = canWrite(user, module);
+    const editable = writable && !patient && !['bills', 'payments', 'messages'].includes(module);
+    const deletable = module === 'patients'
+        ? owner || user.role === 'STAFF' && canWrite(user, 'patients') && user.permissions?.patient_delete === 'edit'
+        : owner && !['users', 'bills', 'payments', 'messages'].includes(module);
+    function begin(row) {
+        setErr('');
+        if (module === 'appointments' && !patient && !row) {
+            setPatientSearch('');
+            setPatientResultsOpen(false);
+            setActivePatientIndex(-1);
+        }
+        const next = row ? { ...row, password: '' } : Object.fromEntries(m.fields.map(f => [f.key, f.type === 'date' ? today() : f.type === 'checkbox' ? f.key === 'active' : f.type === 'select' ? f.ref.split(',')[0] : '']));
+        if (row && module === 'appointments' && next.visit_type !== 'Online') next.meeting_link = '';
+        if (row && module === 'appointments') {
+            const service = refs.services.find(item => String(item.id) === String(row.service_id));
+            next.service_id = row.service_name || service?.name || '';
+        }
+        setForm(next);
+    }
+    let formFields = m.fields.filter(f => !(module === 'bills' && ['patient_id', 'amount'].includes(f.key)) && !(patient && ['patient_id', 'status', 'meeting_link'].includes(f.key)));
+    // Submit a new or edited record to the backend, then refresh the list.
+    async function save(e) {
+        e.preventDefault();
+        setBusy(true);
+        setErr('');
+        try {
+            let v = Object.fromEntries(formFields.map(f => [f.key, form[f.key]]));
+            if (module === 'appointments' && !patient && !form.id && !form.patient_id) {
+                throw new Error('Select a patient from the search results.');
+            }
+            if (module === 'appointments') {
+                const schedule = clinicScheduleForDate(v.visit_date);
+                if (schedule.closed) {
+                    throw new Error('Clinic is closed on Sundays.');
+                }
+                if (!isClinicAppointmentTime(v.visit_date, v.visit_time)) {
+                    throw new Error('Select an available appointment time during clinic hours.');
+                }
+                const current = records.find(row => String(row.id) === String(form.id));
+                const currentServiceUnchanged = current && String(v.service_id) === String(current.service_name || '');
+                if (!currentServiceUnchanged && !canView(user, 'services')) {
+                    throw new Error('Your account needs View access to Services and rates before scheduling appointments.');
+                }
+                if (!currentServiceUnchanged && !Object.prototype.hasOwnProperty.call(data, '/records/services')) {
+                    throw new Error('Services and rates data is unavailable. Refresh and try again before scheduling.');
+                }
+                v = appointmentPayload(v, refs.services || [], current);
+            }
+            if (module === 'appointments' && patient)
+                v.status = 'Pending';
+            if (module === 'bills' && !v.discount)
+                v.discount = 0;
+            await api('/records/' + module + (form.id ? '/' + form.id : ''), { method: form.id ? 'PUT' : 'POST', body: JSON.stringify(v) });
+            setForm(null);
+            refresh();
+        }
+        catch (e) {
+            setErr(e.message);
+        }
+        finally {
+            setBusy(false);
+        }
+    }
+    // Ask for confirmation before requesting record deletion.
+    async function del(row) {
+        if (module === 'patients') {
+            if (!deletable) return;
+            setDeleteTarget(row);
+            setDeleteStep(1);
+            setDeletePhrase('');
+            setDeleteError('');
+            setDeleteSuccess('');
+            return;
+        }
+        if (!confirm(`Delete record #${row.id}? This will be recorded in the audit log.`))
+            return;
+        try {
+            await api('/records/' + module + '/' + row.id, { method: 'DELETE' });
+            refresh();
+        }
+        catch (e) {
+            setErr(e.message);
+        }
+    }
+    function closePatientDeletion() {
+        if (deleteBusy) return;
+        setDeleteTarget(null);
+        setDeleteStep(0);
+        setDeletePhrase('');
+        setDeleteError('');
+    }
+    async function executePatientDeletion() {
+        if (!deleteTarget || deletePhrase !== 'DELETE' || deleteBusy) return;
+        setDeleteBusy(true);
+        setDeleteError('');
+        try {
+            await api(`/records/patients/${deleteTarget.id}`, { method: 'DELETE' });
+            setDeleteTarget(null);
+            setDeleteStep(0);
+            setDeletePhrase('');
+            setDeleteSuccess('Patient record deleted successfully.');
+            refresh();
+        }
+        catch (e) {
+            setDeleteError(e.message);
+        }
+        finally {
+            setDeleteBusy(false);
+        }
+    }
+    return <><Heading title={patient && module === 'appointments' ? 'My appointments' : m.title} description={`${records.length} records · ${patient ? 'Your clinic portal' : 'Clinic workspace'}`}>
+        {writable && <button className="btn" onClick={() => begin()}>＋ {patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'Add record'}</button>}
+    </Heading>{module === 'patients' && deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{module === 'bills' && <div className="notice">Bills are generated from completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
+        {patient ? 'New requests are pending until the clinic approves them.' : 'Use Edit to approve, decline, reschedule or complete appointments. Time conflicts are checked by the server.'}
+    </div>}{module === 'appointments' && !loading && <Calendar
+        rows={records}
+        patients={refs.patients}
+        services={refs.services}
+        open={setDetail}
+        patient={patient}
+    />} {error && <div className="error">{error}</div>}{err && !form && <div className="error">{err}</div>}<section className="card">
+        <div className="toolbar">
+            <input
+                aria-label="Search records"
+                placeholder="Search records…"
+                value={q}
+                onChange={e => setQ(e.target.value)}
+            />
+            {records.some(r => r.status) && <select
+                    aria-label="Filter status"
+                    style={{ width: 150 }}
+                    value={status}
+                    onChange={e => setStatus(e.target.value)}
+                >
+                <option value="">All statuses</option>
+                {[...new Set(records.map(r => r.status))].map(s => <option key={s}>{s}</option>)}
+            </select>}
+            {dateField && <>
+                <input
+                    aria-label="Start date"
+                    style={{ width: 150 }}
+                    type="date"
+                    value={start}
+                    onChange={e => setStart(e.target.value)}
+                />
+                <input
+                    aria-label="End date"
+                    style={{ width: 150 }}
+                    type="date"
+                    value={end}
+                    onChange={e => setEnd(e.target.value)}
+                />
+            </>}
+        </div>
+        {loading ? <p className="empty">Loading records…</p> : <div className="tablewrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        {visible.map(f => <th key={f.key}>{f.label}</th>)}
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {rows.map(r => <tr key={r.id}>
+                        <td>#{r.id}</td>
+                        {visible.map(f => <td key={f.key}>
+                            <Display field={f} value={r[f.key]} refs={refs} record={r}/>
+                        </td>)}
+                        <td>
+                            <div className="actions">
+                                {module === 'patients' && !patient ? <Link className="btn outline" to={'/patients/' + r.id}>Profile</Link> : <button className="btn outline" onClick={() => setDetail(r)}>View</button>}
+                                {editable && <button className="btn outline" onClick={() => begin(r)}>Edit</button>}
+                                {deletable && <button className="btn danger" onClick={() => del(r)}>Delete</button>}
+                                {module === 'payments' && <button className="btn outline" onClick={() => {
+        setDetail(r);
+    }}>Receipt details</button>}
+                            </div>
+                        </td>
+                    </tr>)}
+                </tbody>
+            </table>
+            {!rows.length && <p className="empty">No matching records. {writable ? 'Use the add button to get started.' : ''}</p>}
+        </div>}
+    </section>{deleteTarget && deleteStep === 1 && <Modal title="Delete patient record?" close={closePatientDeletion}>
+        <div className="stack">
+            <p>Are you sure you want to delete this patient record?</p>
+            <p><strong>Patient ID:</strong> #{deleteTarget.id}<br/><strong>Full name:</strong> {deleteTarget.name}</p>
+            <p>Deleting this patient record may affect associated appointments, treatment records, and account access. Please verify that you have selected the correct record.</p>
+            <div className="formactions">
+                <button type="button" className="btn outline" onClick={closePatientDeletion}>Cancel</button>
+                <button type="button" className="btn danger" onClick={() => {
+                    setDeleteError('');
+                    setDeleteStep(2);
+                }}>Continue</button>
+            </div>
+        </div>
+    </Modal>}{deleteTarget && deleteStep === 2 && <Modal title="Confirm patient deletion" close={closePatientDeletion}>
+        <div className="stack">
+            <p>You are about to remove this patient record. Please confirm your decision before proceeding.</p>
+            <label htmlFor="delete-patient-confirmation">Type DELETE to confirm</label>
+            <input
+                id="delete-patient-confirmation"
+                type="text"
+                placeholder="DELETE"
+                value={deletePhrase}
+                disabled={deleteBusy}
+                onChange={e => setDeletePhrase(e.target.value)}
+            />
+            {deleteError && <p className="error" role="alert">{deleteError}</p>}
+            <div className="formactions">
+                <button type="button" className="btn outline" disabled={deleteBusy} onClick={closePatientDeletion}>Cancel</button>
+                <button
+                    type="button"
+                    className="btn danger"
+                    disabled={deletePhrase !== 'DELETE' || deleteBusy}
+                    onClick={executePatientDeletion}
+                >{deleteBusy ? 'Deleting…' : 'Delete patient'}</button>
+            </div>
+        </div>
+    </Modal>}{form && <Modal title={form.id ? 'Edit record' : patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'New record'} close={() => setForm(null)}>
+        <form onSubmit={save}>
+            {err && <p className="error">{err}</p>}
+            <div className="formgrid">
+                {formFields.map(f => {
+        if (module === 'appointments' && f.key === 'meeting_link' && form.visit_type !== 'Online') return null;
+        let options = f.type === 'ref' ? (refs[f.ref] || []) : [];
+        if (module === 'bills' && f.key === 'appointment_id')
+            options = options.filter(a => a.status === 'Completed');
+        if (module === 'payments' && f.key === 'bill_id')
+            options = options.filter(b => Number(b.balance) > 0);
+        let value = form[f.key] ?? '';
+        const change = v => setForm(old => ({ ...old, [f.key]: v }));
+        const searchablePatient = module === 'appointments' && !patient && !form.id && f.key === 'patient_id';
+        return <div key={f.key} className={'field ' + (f.type === 'textarea' ? 'wide' : '')}>
+                        <label htmlFor={f.key}>{f.label}{f.required ? ' *' : ''}</label>
+                        {searchablePatient ? <div className="patient-search">
+                            <input
+                                id={f.key}
+                                type="search"
+                                role="combobox"
+                                aria-autocomplete="list"
+                                aria-expanded={patientResultsOpen}
+                                aria-controls="appointment-patient-results"
+                                aria-activedescendant={activePatientIndex >= 0 && patientMatches[activePatientIndex] ? `patient-option-${patientMatches[activePatientIndex].id}` : undefined}
+                                autoComplete="off"
+                                placeholder="Search patient by name..."
+                                required={f.required}
+                                value={patientSearch}
+                                onFocus={() => setPatientResultsOpen(true)}
+                                onBlur={() => {
+                                    setPatientResultsOpen(false);
+                                    setActivePatientIndex(-1);
+                                }}
+                                onKeyDown={e => {
+                                    if (e.key === 'ArrowDown' && patientMatches.length) {
+                                        e.preventDefault();
+                                        setPatientResultsOpen(true);
+                                        setActivePatientIndex(index => Math.min(index + 1, patientMatches.length - 1));
+                                    } else if (e.key === 'ArrowUp' && patientMatches.length) {
+                                        e.preventDefault();
+                                        setActivePatientIndex(index => Math.max(index - 1, 0));
+                                    } else if (e.key === 'Enter' && patientResultsOpen && patientMatches.length) {
+                                        e.preventDefault();
+                                        const selected = patientMatches[Math.max(activePatientIndex, 0)];
+                                        change(String(selected.id));
+                                        setPatientSearch(selected.name);
+                                        setPatientResultsOpen(false);
+                                        setActivePatientIndex(-1);
+                                    } else if (e.key === 'Escape') {
+                                        setPatientResultsOpen(false);
+                                        setActivePatientIndex(-1);
+                                    }
+                                }}
+                                onChange={e => {
+                                    setPatientSearch(e.target.value);
+                                    setPatientResultsOpen(true);
+                                    setActivePatientIndex(-1);
+                                    change('');
+                                }}
+                            />
+                            {patientResultsOpen && <div id="appointment-patient-results" className="patient-search-results" role="listbox">
+                                {patientMatches.length
+                                    ? patientMatches.map((item, index) => <button
+                                        key={item.id}
+                                        type="button"
+                                        id={`patient-option-${item.id}`}
+                                        className={'patient-search-option' + (activePatientIndex === index ? ' active' : '')}
+                                        role="option"
+                                        aria-selected={String(form.patient_id) === String(item.id)}
+                                        onMouseDown={e => e.preventDefault()}
+                                        onClick={() => {
+                                            change(String(item.id));
+                                            setPatientSearch(item.name);
+                                            setPatientResultsOpen(false);
+                                            setActivePatientIndex(-1);
+                                        }}
+                                        onMouseEnter={() => setActivePatientIndex(index)}
+                                    >{item.name}</button>)
+                                    : <div className="patient-search-empty" role="status">No matching patients found</div>}
+                            </div>}
+                        </div> : module === 'appointments' && f.key === 'service_id' ? <select id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}>
+                            <option value="">Select a service</option>
+                            {APPOINTMENT_SERVICE_NAMES.map(name => <option key={name} value={name}>{name}</option>)}
+                            {value && !APPOINTMENT_SERVICE_NAMES.includes(String(value)) && <option value={value}>{value}</option>}
+                        </select> : module === 'appointments' && f.key === 'visit_type' ? <select
+                            id={f.key}
+                            required={f.required}
+                            value={value}
+                            onChange={e => setForm(current => ({
+                                ...current,
+                                visit_type: e.target.value,
+                                meeting_link: '',
+                            }))}
+                        >{f.ref.split(',').map(s => <option key={s}>{s}</option>)}</select> : module === 'appointments' && f.key === 'meeting_link' ? <input
+                            id={f.key}
+                            type="url"
+                            required={f.required}
+                            value={value}
+                            onChange={e => change(e.target.value)}
+                        /> : module === 'appointments' && f.key === 'visit_time' ? <>
+                            <select
+                                id={f.key}
+                                required={f.required}
+                                disabled={!form.visit_date || appointmentSchedule.closed}
+                                value={String(value).slice(0, 5)}
+                                onChange={e => change(e.target.value)}
+                            >
+                                <option value="">Select appointment time.</option>
+                                {appointmentSchedule.times.map(time => <option key={time.value} value={time.value}>{time.label}</option>)}
+                            </select>
+                            <small className="muted">{appointmentSchedule.hours}</small>
+                        </> : f.type === 'ref' ? <select id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}>
+                            <option value="">Select…</option>
+                            {options.map(o => <option key={o.id} value={o.id}>
+                                {o.name || (f.key === 'appointment_id' && o.service_name
+                                    ? `${o.visit_date} · ${o.service_name} #${o.id}`
+                                    : `${o.visit_date || o.bill_date || ''} #${o.id}${o.balance != null ? ' · ' + money(o.balance) + ' balance' : ''}`)}
+                            </option>)}
+                        </select> : f.type === 'select' ? <select id={f.key} value={value} onChange={e => change(e.target.value)}>{f.ref.split(',').map(s => <option key={s}>{s}</option>)}</select> : f.type === 'textarea' ? <textarea id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}/> : f.type === 'checkbox' ? <input
+                            id={f.key}
+                            type="checkbox"
+                            checked={!!value}
+                            required={f.required}
+                            onChange={e => change(e.target.checked)}
+                        /> : <input
+                            id={f.key}
+                            type={f.type}
+                            required={f.required || f.key === 'password' && !form.id}
+                            min={f.type === 'number' ? 0 : undefined}
+                            step={f.type === 'number' ? '0.01' : undefined}
+                            value={f.type === 'time' ? String(value).slice(0, 5) : value}
+                            onChange={e => {
+                                const nextValue = e.target.value;
+                                if (module === 'appointments' && f.key === 'visit_date') {
+                                    setForm(current => ({
+                                        ...current,
+                                        visit_date: nextValue,
+                                        visit_time: isClinicAppointmentTime(nextValue, current.visit_time)
+                                            ? current.visit_time
+                                            : '',
+                                    }));
+                                } else {
+                                    change(nextValue);
+                                }
+                            }}
+                        />}
+                    </div>;
+    })}
+            </div>
+            {module === 'appointments' && <p className="muted">Appointments use existing service records and rates. Add or update rates in Services and rates; creating an appointment does not set a price.</p>}
+            <div className="formactions">
+                <button type="button" className="btn outline" onClick={() => setForm(null)}>Cancel</button>
+                <button className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save record'}</button>
+            </div>
+        </form>
+    </Modal>}{detail && <Modal title={`${m.title} · #${detail.id}`} close={() => setDetail(null)}>
+        {[...m.fields.filter(f => f.key !== 'password'), ...(module === 'bills' ? [{ key: 'paid', label: 'Paid', type: 'number' }, { key: 'balance', label: 'Balance', type: 'number' }, statusField] : [])].map(f => <div className="listrow" key={f.key}>
+            <span className="muted">{f.label}</span>
+            <span style={{ maxWidth: '65%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                <Display field={f} value={detail[f.key]} refs={refs} record={detail}/>
+            </span>
+        </div>)}
+        {module === 'payments' && <div className="receipt-block">
+            <h2>Spine &amp; Motion Physiotherapy</h2>
+            <p>Payment acknowledgement #{detail.id}</p>
+            <p className="muted">Internal payment acknowledgement; not a BIR tax invoice.</p>
+            <button className="btn" onClick={() => window.print()}>Print / save PDF</button>
+        </div>}
+    </Modal>}</>;
+}

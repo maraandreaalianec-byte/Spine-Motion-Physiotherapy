@@ -1,0 +1,606 @@
+{
+    "patients": {
+        "title": "Patient records",
+        "fields": [
+            {
+                "key": "name",
+                "label": "Full name",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "birth_date",
+                "label": "Date of birth",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "sex",
+                "label": "Sex",
+                "type": "select",
+                "ref": "Female,Male,Other",
+                "required": false
+            },
+            {
+                "key": "mobile",
+                "label": "Mobile number",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "email",
+                "label": "Email",
+                "type": "email",
+                "required": false
+            },
+            {
+                "key": "address",
+                "label": "Address",
+                "type": "textarea",
+                "required": false
+            },
+            {
+                "key": "condition_name",
+                "label": "Condition / diagnosis",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "consent",
+                "label": "Privacy consent",
+                "type": "checkbox",
+                "required": true
+            },
+            {
+                "key": "consent_date",
+                "label": "Consent date",
+                "type": "date",
+                "required": true
+            }
+        ],
+        "patient": true
+    },
+    "services": {
+        "title": "Services and rates",
+        "fields": [
+            {
+                "key": "name",
+                "label": "Service name",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "rate",
+                "label": "Rate (PHP)",
+                "type": "number",
+                "required": true
+            },
+            {
+                "key": "description",
+                "label": "Description",
+                "type": "textarea",
+                "required": false
+            }
+        ],
+        "patient": false
+    },
+    "appointments": {
+        "title": "Appointment calendar",
+        "fields": [
+            {
+                "key": "patient_id",
+                "label": "Patient",
+                "type": "ref",
+                "ref": "patients",
+                "required": true
+            },
+            {
+                "key": "service_id",
+                "label": "Service",
+                "type": "ref",
+                "ref": "services",
+                "required": true
+            },
+            {
+                "key": "visit_date",
+                "label": "Appointment date",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "visit_time",
+                "label": "Time",
+                "type": "time",
+                "required": true
+            },
+            {
+                "key": "status",
+                "label": "Status",
+                "type": "select",
+                "ref": "Pending,Scheduled,Completed,Cancelled,No-show,Declined",
+                "required": true
+            },
+            {
+                "key": "visit_type",
+                "label": "Type",
+                "type": "select",
+                "ref": "In clinic,Online",
+                "required": true
+            },
+            {
+                "key": "meeting_link",
+                "label": "Meeting link",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "reason",
+                "label": "Notes / reason",
+                "type": "textarea",
+                "required": false
+            }
+        ],
+        "patient": true
+    },
+    "notes": {
+        "title": "Treatment session notes",
+        "fields": [
+            {
+                "key": "patient_id",
+                "label": "Patient",
+                "type": "ref",
+                "ref": "patients",
+                "required": true
+            },
+            {
+                "key": "appointment_id",
+                "label": "Appointment",
+                "type": "ref",
+                "ref": "appointments",
+                "required": false
+            },
+            {
+                "key": "session_date",
+                "label": "Session date",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "diagnosis",
+                "label": "Diagnosis",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "subjective",
+                "label": "Subjective",
+                "type": "textarea",
+                "required": true
+            },
+            {
+                "key": "objective",
+                "label": "Objective",
+                "type": "textarea",
+                "required": true
+            },
+            {
+                "key": "assessment",
+                "label": "Assessment",
+                "type": "textarea",
+                "required": true
+            },
+            {
+                "key": "plan",
+                "label": "Plan",
+                "type": "textarea",
+                "required": true
+            }
+        ],
+        "patient": true
+    },
+    "exercises": {
+        "title": "Exercise library",
+        "fields": [
+            {
+                "key": "name",
+                "label": "Exercise name",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "category",
+                "label": "Category",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "instructions",
+                "label": "Instructions",
+                "type": "textarea",
+                "required": true
+            }
+        ],
+        "patient": false
+    },
+    "programs": {
+        "title": "Home exercise programs",
+        "fields": [
+            {
+                "key": "patient_id",
+                "label": "Patient",
+                "type": "ref",
+                "ref": "patients",
+                "required": true
+            },
+            {
+                "key": "name",
+                "label": "Program name",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "exercise_id",
+                "label": "Exercise",
+                "type": "ref",
+                "ref": "exercises",
+                "required": true
+            },
+            {
+                "key": "sets",
+                "label": "Sets",
+                "type": "number",
+                "required": true
+            },
+            {
+                "key": "repetitions",
+                "label": "Repetitions",
+                "type": "number",
+                "required": true
+            },
+            {
+                "key": "duration",
+                "label": "Duration",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "frequency",
+                "label": "Frequency",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "instructions",
+                "label": "Therapist instructions",
+                "type": "textarea",
+                "required": false
+            },
+            {
+                "key": "assigned_date",
+                "label": "Assigned date",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "status",
+                "label": "Status",
+                "type": "select",
+                "ref": "Active,Ended",
+                "required": true
+            }
+        ],
+        "patient": true
+    },
+    "messages": {
+        "title": "Secure messages",
+        "fields": [
+            {
+                "key": "patient_id",
+                "label": "Patient",
+                "type": "ref",
+                "ref": "patients",
+                "required": true
+            },
+            {
+                "key": "message",
+                "label": "Message",
+                "type": "textarea",
+                "required": true
+            }
+        ],
+        "patient": true
+    },
+    "bills": {
+        "title": "Billing and payments",
+        "fields": [
+            {
+                "key": "patient_id",
+                "label": "Patient",
+                "type": "ref",
+                "ref": "patients",
+                "required": false
+            },
+            {
+                "key": "appointment_id",
+                "label": "Completed appointment",
+                "type": "ref",
+                "ref": "appointments",
+                "required": true
+            },
+            {
+                "key": "bill_date",
+                "label": "Bill date",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "amount",
+                "label": "Amount (PHP)",
+                "type": "number",
+                "required": false
+            },
+            {
+                "key": "discount",
+                "label": "Discount (PHP)",
+                "type": "number",
+                "required": false
+            },
+            {
+                "key": "due_date",
+                "label": "Due date",
+                "type": "date",
+                "required": true
+            }
+        ],
+        "patient": true
+    },
+    "payments": {
+        "title": "Payment history",
+        "fields": [
+            {
+                "key": "bill_id",
+                "label": "Bill",
+                "type": "ref",
+                "ref": "bills",
+                "required": true
+            },
+            {
+                "key": "amount",
+                "label": "Payment amount (PHP)",
+                "type": "number",
+                "required": true
+            },
+            {
+                "key": "payment_date",
+                "label": "Payment date",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "method",
+                "label": "Method",
+                "type": "select",
+                "ref": "Cash,GCash,Maya,Bank transfer,Online payment",
+                "required": true
+            },
+            {
+                "key": "reference_no",
+                "label": "Reference number",
+                "type": "text",
+                "required": false
+            }
+        ],
+        "patient": true
+    },
+    "income": {
+        "title": "Income",
+        "fields": [
+            {
+                "key": "description",
+                "label": "Description",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "amount",
+                "label": "Amount (PHP)",
+                "type": "number",
+                "required": true
+            },
+            {
+                "key": "transaction_date",
+                "label": "Date",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "source",
+                "label": "Source",
+                "type": "text",
+                "required": true
+            }
+        ],
+        "patient": false
+    },
+    "categories": {
+        "title": "Expense categories",
+        "fields": [
+            {
+                "key": "name",
+                "label": "Category name",
+                "type": "text",
+                "required": true
+            }
+        ],
+        "patient": false
+    },
+    "expenses": {
+        "title": "Expenses",
+        "fields": [
+            {
+                "key": "category_id",
+                "label": "Category",
+                "type": "ref",
+                "ref": "categories",
+                "required": true
+            },
+            {
+                "key": "description",
+                "label": "Description",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "payee",
+                "label": "Payee",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "amount",
+                "label": "Amount (PHP)",
+                "type": "number",
+                "required": true
+            },
+            {
+                "key": "transaction_date",
+                "label": "Date",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "receipt_name",
+                "label": "Receipt filename (reference only)",
+                "type": "text",
+                "required": false
+            }
+        ],
+        "patient": false
+    },
+    "recurring": {
+        "title": "Recurring expenses",
+        "fields": [
+            {
+                "key": "category_id",
+                "label": "Category",
+                "type": "ref",
+                "ref": "categories",
+                "required": true
+            },
+            {
+                "key": "description",
+                "label": "Description",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "amount",
+                "label": "Amount (PHP)",
+                "type": "number",
+                "required": true
+            },
+            {
+                "key": "next_due",
+                "label": "Next due date",
+                "type": "date",
+                "required": true
+            },
+            {
+                "key": "frequency",
+                "label": "Frequency",
+                "type": "select",
+                "ref": "Weekly,Monthly,Yearly",
+                "required": true
+            }
+        ],
+        "patient": false
+    },
+    "reminders": {
+        "title": "Reminder settings",
+        "fields": [
+            {
+                "key": "minutes_before",
+                "label": "Minutes before visit",
+                "type": "number",
+                "required": true
+            },
+            {
+                "key": "channel",
+                "label": "Channel",
+                "type": "select",
+                "ref": "SMS,Email",
+                "required": true
+            },
+            {
+                "key": "template",
+                "label": "Message template",
+                "type": "textarea",
+                "required": true
+            }
+        ],
+        "patient": false
+    },
+    "alerts": {
+        "title": "Alerts",
+        "fields": [
+            {
+                "key": "description",
+                "label": "Description",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "status",
+                "label": "Status",
+                "type": "select",
+                "ref": "Pending,Resolved",
+                "required": true
+            }
+        ],
+        "patient": false
+    },
+    "users": {
+        "title": "User management",
+        "fields": [
+            {
+                "key": "username",
+                "label": "Username",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "name",
+                "label": "Full name",
+                "type": "text",
+                "required": true
+            },
+            {
+                "key": "role",
+                "label": "Role",
+                "type": "select",
+                "ref": "OWNER,STAFF,PATIENT",
+                "required": true
+            },
+            {
+                "key": "patient_id",
+                "label": "Linked patient",
+                "type": "ref",
+                "ref": "patients",
+                "required": false
+            },
+            {
+                "key": "active",
+                "label": "Active",
+                "type": "checkbox",
+                "required": false
+            },
+            {
+                "key": "password",
+                "label": "Initial / new password",
+                "type": "password",
+                "required": false
+            }
+        ],
+        "patient": false
+    }
+}

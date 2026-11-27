@@ -1,0 +1,130 @@
+Cebu Institute of Technology - University
+College of Computer Studies
+Department of Information Technology
+Team Members
+Maria Andrea Alianec
+Maria Mie C. Cadungog
+Functional Requirements
+The Spine & Motion Physiotherapy Clinic Management and Financial Monitoring System has the following
+functional requirements:
+
+Objective 1 : To centralize patient, appointment, billing, payment, income, and expense records in a database.
+   Module 1: Patient Records Management
+     Transaction 1: The owner can register a new patient with personal details and data privacy consent.
+     Transaction 2: The owner can record a patient's condition, diagnosis, and treatment notes for each session.
+     Transaction 3: The owner can view a patient's complete history (appointments, treatments, bills, payments).
+
+   Module 2: Home Exercise Program
+     Transaction 1: The owner can create a home exercise program (exercises, sets, repetitions) for a patient.
+     Transaction 2: The owner can update or end a patient's home exercise program.
+     Transaction 3: The patient can view the assigned home exercise program in the patient portal.
+
+   Module 3: Secure Messaging
+     Transaction 1: The owner and the patient can send and receive secure messages within the system.
+     Transaction 2: The owner can view the message history of a patient.
+
+   Module 4: Centralized Records Access
+     Transaction 1: The owner can access all clinic records from a tablet, at the clinic or at other locations.
+     Transaction 2: The owner can search patient, appointment, billing, payment, income, and expense records.
+
+
+Objective 2 : To allow authorized users to create, view, update, and delete previous and new records.
+   Module 1: Record Maintenance (CRUD)
+     Transaction 1: Authorized users can create new patient, appointment, bill, payment, and expense records.
+     Transaction 2: Authorized users can view and search existing records by keyword, date, or status.
+     Transaction 3: Authorized users can update incorrect or outdated information in a record.
+     Transaction 4: The owner can delete a record when allowed by clinic policy, after a confirmation prompt.
+
+   Module 2: Previous Records Entry
+     Transaction 1: The owner can enter previous (historical) records using their original dates.
+     Transaction 2: The owner can import previous records from the clinic's existing spreadsheet (Google Sheets).
+     Transaction 3: The system validates imported records and shows errors or duplicates before saving them.
+     Transaction 4: The owner can view the results of each import (records saved and records with errors).
+
+
+Objective 3 : To provide appointment scheduling and automatic appointment reminders.
+   Module 1: Appointment Scheduling
+     Transaction 1: The owner can set an appointment by choosing the patient, service, date, and time.
+     Transaction 2: The owner can reschedule or cancel an appointment and record the reason.
+     Transaction 3: The owner can view the daily and weekly calendar of appointments.
+     Transaction 4: The owner can update an appointment's status (scheduled, completed, cancelled, no-show).
+     Transaction 5: The system warns the owner when the chosen time slot is already taken.
+
+   Module 2: Online Booking and Consultation
+     Transaction 1: The patient can request an appointment through the online booking page.
+     Transaction 2: The owner can approve or decline appointment requests.
+     Transaction 3: The owner can set an appointment as an online consultation and add the meeting link.
+
+   Module 3: Appointment Reminders
+     Transaction 1: The system automatically sends an SMS or email reminder to the patient before an appointment.
+     Transaction 2: The owner can set the reminder timing, channel, and message template.
+     Transaction 3: The owner can view the delivery status of reminders and resend failed ones.
+
+
+Objective 4 : To support the recording and monitoring of billing, payments, income, and expenses.
+   Module 1: Services and Billing
+     Transaction 1: The owner can add and update the clinic's services and rates (e.g., Schroth therapy).
+     Transaction 2: The owner can generate a bill for a completed appointment based on the service rate.
+     Transaction 3: The owner can view bills and track their status (unpaid, partially paid, paid).
+
+   Module 2: Payment Recording
+     Transaction 1: The owner can record a cash or online payment (amount, method, date, reference number).
+     Transaction 2: The system updates the bill's balance and status after each payment, including partial payments.
+     Transaction 3: The owner can generate a receipt and view the payment history of a patient.
+
+   Module 3: Income Monitoring
+     Transaction 1: The system automatically records an income entry for every payment received.
+     Transaction 2: The owner can record other income that is not tied to a bill.
+     Transaction 3: The owner can view income by day, week, month, or service.
+
+   Module 4: Expense Management
+     Transaction 1: The owner can record an expense (date, category, amount, payee) and attach a receipt.
+     Transaction 2: The owner can add and edit expense categories (e.g., rent, utilities, supplies).
+     Transaction 3: The owner can view, search, update, and delete expense records.
+
+
+Objective 5 : To generate financial reports that help the owner monitor the clinic's financial activities.
+   Module 1: Financial Dashboard
+     Transaction 1: The owner can view a summary of income, expenses, and unpaid bills for today and this month.
+
+   Module 2: Financial Reports
+     Transaction 1: The owner can generate an income report for a selected period.
+     Transaction 2: The owner can generate an expense report grouped by category.
+     Transaction 3: The owner can generate an income-versus-expense (net income) summary.
+     Transaction 4: The owner can generate a report of unpaid bills and outstanding balances.
+     Transaction 5: The owner can print or export reports as PDF or Excel files.
+
+
+Objective 6 : To reduce recording errors, forgotten expenses, and delays in updating business records.
+   Module 1: Data Validation
+     Transaction 1: The system checks required fields and formats (e.g., amounts, dates, contact numbers) before saving.
+     Transaction 2: The system warns the owner about possible duplicate entries (same patient, date, and amount).
+
+   Module 2: Pending Records and Reminders
+     Transaction 1: The system flags completed appointments that have no bill yet.
+     Transaction 2: The system flags bills that are unpaid or overdue.
+     Transaction 3: The system reminds the owner to record the day's expenses.
+     Transaction 4: The owner can set recurring expenses (e.g., rent, utilities) and be reminded when they are due.
+     Transaction 5: The owner can view pending alerts and mark them as resolved.
+
+   Module 3: Record Change History
+     Transaction 1: The system keeps a history of who created, changed, or deleted a record, and when.
+     Transaction 2: The owner can view the change history of a record, including the old and new values.
+
+
+Objective 7 : To protect patient and business information through access restrictions and security measures.
+   Module 1: User Authentication
+     Transaction 1: Authorized users can log in using a username and password.
+     Transaction 2: The system locks an account after repeated failed login attempts.
+     Transaction 3: The system automatically logs out an inactive user.
+     Transaction 4: Users can change or reset their password.
+
+   Module 2: User and Access Management
+     Transaction 1: The owner can create, update, and deactivate user accounts.
+     Transaction 2: The owner can assign roles (owner, staff, patient) and set what each role can view and edit.
+     Transaction 3: The system restricts access to records based on the user's role.
+
+   Module 3: Data Privacy Compliance
+     Transaction 1: The owner can record and view each patient's consent under the Data Privacy Act of 2012.
+     Transaction 2: The owner can view the audit log of logins and record access.
+     Transaction 3: The patient can view only his or her own records in the patient portal.

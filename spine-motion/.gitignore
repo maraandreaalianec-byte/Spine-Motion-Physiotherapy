@@ -1,0 +1,8 @@
+frontend/node_modules/
+frontend/dist/
+backend/target/
+backend/logs/
+.env
+.env.*
+*.log
+__pycache__/
