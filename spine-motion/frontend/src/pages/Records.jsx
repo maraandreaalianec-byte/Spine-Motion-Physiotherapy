@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Calendar from '../components/Calendar';
 import { canView, canWrite } from '../services/permissions';
 import { Link } from 'react-router-dom';
@@ -7,6 +7,8 @@ import { api, today, money } from '../services/api';
 import { appointmentPayload } from '../services/appointmentServices';
 import { clinicScheduleForDate, isClinicAppointmentTime, isSameAppointmentTime } from '../services/appointmentSchedule';
 import { filterPatients } from '../services/patientSearch';
+import { formatConsentDate, formatDateOfBirth } from '../services/dateFormatting';
+import { formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
 import { useData, Heading, Modal, Display, Status } from '../components/Common';
 const statusField = { key: 'status', label: 'Status', type: 'text' };
 const titles = {
@@ -30,9 +32,15 @@ export default function Records({ module, user }) {
     }
     const [q, setQ] = useState(''), [status, setStatus] = useState(''), [start, setStart] = useState(''), [end, setEnd] = useState(''), [form, setForm] = useState(null), [detail, setDetail] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [patientSearch, setPatientSearch] = useState(''), [patientResultsOpen, setPatientResultsOpen] = useState(false), [activePatientIndex, setActivePatientIndex] = useState(-1);
     const [deleteTarget, setDeleteTarget] = useState(null), [deleteStep, setDeleteStep] = useState(0), [deleteBusy, setDeleteBusy] = useState(false), [deleteError, setDeleteError] = useState(''), [deleteSuccess, setDeleteSuccess] = useState('');
+    const [cancelTarget, setCancelTarget] = useState(null), [cancelBusy, setCancelBusy] = useState(false), [cancelError, setCancelError] = useState(''), [cancelSuccess, setCancelSuccess] = useState('');
     const [patientAction, setPatientAction] = useState(null);
     const deleteInFlight = useRef(false);
     const [receipt, setReceipt] = useState(null);
+    useEffect(() => {
+        if (module !== 'appointments') return undefined;
+        window.addEventListener('focus', refresh);
+        return () => window.removeEventListener('focus', refresh);
+    }, [module, refresh]);
     const appointmentSchedule = module === 'appointments' && form
         ? clinicScheduleForDate(form.visit_date)
         : null;
@@ -224,9 +232,25 @@ export default function Records({ module, user }) {
             setErr(e.message);
         }
     }
+    async function cancelPatientAppointment() {
+        if (!patient || module !== 'appointments' || !cancelTarget
+            || cancelTarget.status !== 'Pending' || cancelBusy) return;
+        setCancelBusy(true);
+        setCancelError('');
+        try {
+            await api(`/appointments/${cancelTarget.id}/cancel`, { method: 'POST' });
+            setCancelTarget(null);
+            setCancelSuccess('Appointment cancelled successfully.');
+            refresh();
+        } catch (e) {
+            setCancelError(e.message);
+        } finally {
+            setCancelBusy(false);
+        }
+    }
     return <><Heading title={patient && module === 'appointments' ? 'My appointments' : m.title} description={`${records.length} records · ${patient ? 'Your clinic portal' : 'Clinic workspace'}`}>
         {writable && <button className="btn" onClick={() => begin()}>＋ {patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'Add record'}</button>}
-    </Heading>{deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{module === 'bills' && <div className="notice">Bills are generated from completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
+    </Heading>{deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{cancelSuccess && <div className="notice" role="status">{cancelSuccess}</div>}{module === 'bills' && <div className="notice">Bills are generated from completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
         {patient ? 'New requests are pending until the clinic approves them.' : 'Use Edit to approve, decline, reschedule or complete appointments. Time conflicts are checked by the server.'}
     </div>}{module === 'appointments' && (!loading || deleteSuccess) && <Calendar
         rows={records}
@@ -281,12 +305,27 @@ export default function Records({ module, user }) {
                     {rows.map(r => <tr key={r.id}>
                         <td>#{r.id}</td>
                         {visible.map(f => <td key={f.key}>
-                            <Display field={f} value={r[f.key]} refs={refs} record={r}/>
+                            {module === 'appointments' && f.key === 'visit_date'
+                                ? formatAppointmentDate(r[f.key])
+                                : module === 'appointments' && f.key === 'visit_time'
+                                    ? formatAppointmentTime(r[f.key])
+                                    : module === 'patients' && f.key === 'birth_date'
+                                        ? formatDateOfBirth(r[f.key])
+                                        : <Display field={f} value={r[f.key]} refs={refs} record={r}/>}
                         </td>)}
                         <td>
                             <div className="actions">
                                 {module === 'patients' && !patient ? <Link className="btn outline" to={'/patients/' + r.id}>Profile</Link> : <button className="btn outline" onClick={() => setDetail(r)}>View</button>}
                                 {editable && <button className="btn outline" onClick={() => begin(r)}>Edit</button>}
+                                {patient && module === 'appointments' && r.status === 'Pending' && <button
+                                    type="button"
+                                    className="btn danger"
+                                    onClick={() => {
+                                        setCancelError('');
+                                        setCancelSuccess('');
+                                        setCancelTarget(r);
+                                    }}
+                                >Cancel Appointment</button>}
                                 {deletable && <button type="button" className={confirmDeletion ? 'btn record-delete' : 'btn danger'} disabled={module === 'patients' && deleteBusy} onClick={() => del(r)}>Delete</button>}
                                 {module === 'payments' && <button className="btn outline" onClick={() => {
         setDetail(r);
@@ -340,10 +379,39 @@ export default function Records({ module, user }) {
                     : (deleteBusy ? 'Deleting…' : 'Yes, delete')}</button>}
             </div>
         </div>
+    </Modal>}{cancelTarget && <Modal
+        title="Cancel Appointment"
+        close={() => {
+            if (!cancelBusy) setCancelTarget(null);
+        }}>
+        <div className="stack">
+            <p>Are you sure you want to cancel this appointment? Your appointment request will be withdrawn from the clinic's pending appointment queue.</p>
+            {cancelError && <p className="error" role="alert">{cancelError}</p>}
+            <div className="formactions">
+                <button type="button" className="btn outline" disabled={cancelBusy} onClick={() => setCancelTarget(null)}>Keep Appointment</button>
+                <button type="button" className="btn danger" disabled={cancelBusy} onClick={cancelPatientAppointment}>
+                    {cancelBusy ? 'Cancelling…' : 'Confirm Cancellation'}
+                </button>
+            </div>
+        </div>
     </Modal>}{form && <Modal title={form.id ? 'Edit record' : patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'New record'} close={() => setForm(null)}>
         <form onSubmit={save}>
             {err && <p className="error">{err}</p>}
-            <div className="formgrid">
+            {module === 'appointments' && <section className="appointment-hours-panel" aria-label="Clinic Operating Hours">
+                <div className="appointment-hours-heading">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
+                        <circle cx="12" cy="12" r="9"/>
+                        <path d="M12 7v5l3 2"/>
+                    </svg>
+                    <strong>Clinic Operating Hours</strong>
+                </div>
+                <div className="appointment-hours-list">
+                    <div><span>Monday to Friday</span><strong>6:00 PM – 8:00 PM</strong></div>
+                    <div><span>Saturday</span><strong>9:00 AM – 6:00 PM</strong></div>
+                    <div className="closed-hours"><span>Sunday</span><strong>Closed</strong></div>
+                </div>
+            </section>}
+            <div className={module === 'appointments' ? 'formgrid appointment-formgrid' : 'formgrid'}>
                 {formFields.map(f => {
         if (module === 'appointments' && f.key === 'meeting_link' && form.visit_type !== 'Online') return null;
         if (module === 'expenses' && f.key === 'receipt_name') return <div key={f.key} className="field">
@@ -462,7 +530,11 @@ export default function Records({ module, user }) {
                                     && <option value={value}>{value} (current appointment)</option>}
                                 {appointmentSchedule.times.map(time => <option key={time.value} value={time.value}>{time.label}</option>)}
                             </select>
-                            <small className="muted">{appointmentSchedule.hours}</small>
+                            <small className="appointment-time-feedback" role={appointmentSchedule.closed ? 'status' : undefined}>
+                                {appointmentSchedule.closed
+                                    ? 'The clinic is closed on Sundays. Please select another appointment date.'
+                                    : ''}
+                            </small>
                         </> : f.type === 'ref' ? <select id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}>
                             <option value="">Select…</option>
                             {options.map(o => <option key={o.id} value={o.id}>
@@ -470,7 +542,12 @@ export default function Records({ module, user }) {
                                     ? `${o.visit_date} · ${o.service_name} #${o.id}`
                                     : `${o.visit_date || o.bill_date || ''} #${o.id}${o.balance != null ? ' · ' + money(o.balance) + ' balance' : ''}`)}
                             </option>)}
-                        </select> : f.type === 'select' ? <select id={f.key} value={value} onChange={e => change(e.target.value)}>{f.ref.split(',').map(s => <option key={s}>{s}</option>)}</select> : f.type === 'textarea' ? <textarea id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}/> : f.type === 'checkbox' ? <input
+                        </select> : f.type === 'select' ? <select
+                            id={f.key}
+                            value={value}
+                            disabled={module === 'appointments' && f.key === 'status' && value === 'Cancelled'}
+                            onChange={e => change(e.target.value)}
+                        >{f.ref.split(',').map(s => <option key={s}>{s}</option>)}</select> : f.type === 'textarea' ? <textarea id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}/> : f.type === 'checkbox' ? <input
                             id={f.key}
                             type="checkbox"
                             checked={!!value}
@@ -511,7 +588,15 @@ export default function Records({ module, user }) {
         {[...m.fields.filter(f => f.key !== 'password'), ...(module === 'bills' ? [{ key: 'paid', label: 'Paid', type: 'number' }, { key: 'balance', label: 'Balance', type: 'number' }, statusField] : [])].map(f => <div className="listrow" key={f.key}>
             <span className="muted">{f.label}</span>
             <span style={{ maxWidth: '65%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                <Display field={f} value={detail[f.key]} refs={refs} record={detail}/>
+                {module === 'appointments' && f.key === 'visit_date'
+                    ? formatAppointmentDate(detail.visit_date)
+                    : module === 'appointments' && f.key === 'visit_time'
+                        ? formatAppointmentTime(detail.visit_time)
+                        : module === 'patients' && f.key === 'birth_date'
+                            ? formatDateOfBirth(detail.birth_date)
+                            : module === 'patients' && f.key === 'consent_date'
+                                ? formatConsentDate(detail.consent_date)
+                                : <Display field={f} value={detail[f.key]} refs={refs} record={detail}/>}
             </span>
         </div>)}
         {module === 'payments' && <div className="receipt-block">

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { login, register, today } from '../services/api';
+import { getPasswordMatchState } from '../services/passwordMatch';
 
 function Brand() {
     return (
@@ -80,17 +81,23 @@ export default function Auth({ onLogin }) {
         [mode, setMode] = useState('login'),
         [err, setErr] = useState(''),
         [busy, setBusy] = useState(false),
-        [show, setShow] = useState(false);
+        [show, setShow] = useState(false),
+        [registrationPassword, setRegistrationPassword] = useState(''),
+        [confirmationPassword, setConfirmationPassword] = useState('');
     function choose(p) {
         setPortal(p);
         setMode('login');
         setErr('');
         setShow(false);
+        setRegistrationPassword('');
+        setConfirmationPassword('');
     }
     function switchMode(m) {
         setMode(m);
         setErr('');
         setShow(false);
+        setRegistrationPassword('');
+        setConfirmationPassword('');
     }
     async function submit(e) {
         e.preventDefault();
@@ -111,10 +118,8 @@ export default function Auth({ onLogin }) {
         if (busy) return;
         const f = new FormData(e.currentTarget);
         const password = String(f.get('password') || '');
-        if (password !== String(f.get('confirmPassword') || '')) {
-            setErr('Passwords do not match');
-            return;
-        }
+        const confirmation = String(f.get('confirmPassword') || '');
+        if (getPasswordMatchState(password, confirmation) !== 'match') return;
         setBusy(true);
         setErr('');
         try {
@@ -128,6 +133,7 @@ export default function Auth({ onLogin }) {
             setBusy(false);
         }
     }
+    const passwordMatchState = getPasswordMatchState(registrationPassword, confirmationPassword);
     return (
         <div className="entry">
             <header className="entry-header">
@@ -396,7 +402,7 @@ export default function Auth({ onLogin }) {
                                     placeholder="Choose a username"
                                 />
                             </label>
-                            <div className="entry-form-row">
+                            <div className="entry-form-row password-fields">
                                 <label className="field">
                                     Password
                                     <input
@@ -407,9 +413,11 @@ export default function Auth({ onLogin }) {
                                         required
                                         disabled={busy}
                                         placeholder="At least 12 characters"
+                                        value={registrationPassword}
+                                        onChange={event => setRegistrationPassword(event.target.value)}
                                     />
                                 </label>
-                                <label className="field">
+                                <label className="field password-confirmation">
                                     Confirm password
                                     <input
                                         name="confirmPassword"
@@ -419,7 +427,27 @@ export default function Auth({ onLogin }) {
                                         required
                                         disabled={busy}
                                         placeholder="Re-enter password"
+                                        value={confirmationPassword}
+                                        onChange={event => setConfirmationPassword(event.target.value)}
+                                        className={passwordMatchState === 'mismatch'
+                                            ? 'password-mismatch'
+                                            : passwordMatchState === 'match' ? 'password-match' : ''}
+                                        aria-invalid={passwordMatchState === 'mismatch'}
+                                        aria-describedby={passwordMatchState === 'incomplete'
+                                            ? undefined
+                                            : 'confirm-password-feedback'}
                                     />
+                                    <small
+                                        id="confirm-password-feedback"
+                                        className={'password-feedback ' + passwordMatchState}
+                                        aria-live="polite"
+                                    >
+                                        {passwordMatchState === 'mismatch'
+                                            ? 'Passwords do not match.'
+                                            : passwordMatchState === 'match'
+                                                ? <><span aria-hidden="true">✓</span> Passwords match.</>
+                                                : null}
+                                    </small>
                                 </label>
                             </div>
                             <label className="entry-check">

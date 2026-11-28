@@ -6,7 +6,7 @@ const recordsSource = await readFile(new URL('../frontend/src/pages/Records.jsx'
 assert.match(recordsSource, /confirmDeletion = module === 'patients' \|\| module === 'appointments'/);
 assert.match(recordsSource, /deletable = confirmDeletion\s*\? !patient && canView\(user, module\)/);
 assert.match(recordsSource, /module === 'patients' && !patient \? <Link className="btn outline".*?Profile/s);
-assert.match(recordsSource, />Edit<\/button>}\s*{deletable && <button[^\n]*>Delete<\/button>}/);
+assert.match(recordsSource, />Edit<\/button>}\s*{patient && module === 'appointments'[\s\S]*?Cancel Appointment<\/button>}\s*{deletable && <button[^\n]*>Delete<\/button>}/);
 const confirmation = recordsSource.slice(recordsSource.indexOf('{deleteTarget && <Modal'), recordsSource.indexOf('{form && <Modal'));
 for (const label of ['Confirm patient deletion', 'Confirm patient archival', 'Confirm appointment deletion', 'Patient ID:', 'Full name:',
     'Appointment ID:', 'Patient:', 'Service:', 'Date:', 'Time:', 'Yes, continue', 'Yes, archive', 'Yes, delete']) {

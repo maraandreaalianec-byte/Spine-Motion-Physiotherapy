@@ -403,9 +403,21 @@ public class ClinicApi {
         case "users" -> "SELECT id,username,name,role,patient_id,active,created_at FROM users";
         case "appointments" -> "SELECT a.*,s.name AS service_name FROM appointments a JOIN services s ON s.id=a.service_id";
         case "expenses" -> "SELECT e.*, EXISTS(SELECT 1 FROM expense_receipts r WHERE r.expense_id=e.id) AS has_receipt FROM expenses e";
+        case "messages" -> messageSelect();
         case "bills" -> "SELECT b.*,COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.bill_id=b.id),0) AS paid,b.amount-COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.bill_id=b.id),0) AS balance,CASE WHEN b.amount<=COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.bill_id=b.id),0) THEN \'Paid\' WHEN b.due_date<CURRENT_DATE THEN \'Overdue\' WHEN EXISTS(SELECT 1 FROM payments p WHERE p.bill_id=b.id) THEN \'Partially paid\' ELSE \'Unpaid\' END AS status FROM bills b";
         default -> "SELECT * FROM \"" + t + "\"";
         };
+    }
+
+    private String messageSelect() {
+        return """
+            SELECT m.id,m.patient_id,m.message,m.sender,
+                   m.created_at AT TIME ZONE 'UTC' AS created_at,
+                   m.delivered_at,m.seen_at,
+                   CASE WHEN (SELECT role FROM users WHERE username=m.sender)='PATIENT'
+                        THEN 'PATIENT' ELSE 'CLINIC' END AS sender_side
+            FROM messages m
+            """;
     }
 
     private List<Map<String, Object>> list(String t, Map<String, Object> a) {
@@ -446,6 +458,68 @@ public class ClinicApi {
         var result = list(t, a);
         log(a, "READ", t, null, null, null);
         return result;
+    }
+
+    @GetMapping("/messages/sync")
+    public List<Map<String, Object>> syncMessages(@RequestParam(name = "patient_id", required = false) Long patientId,
+            HttpServletRequest request) {
+        var a = actor(request);
+        access("messages", a, false);
+        long conversationPatientId;
+        if (patient(a)) {
+            conversationPatientId = id(a.get("patient_id"));
+        } else if (patientId == null) {
+            throw bad("Select a patient conversation.");
+        } else {
+            conversationPatientId = patientId;
+        }
+        return db.queryForList(messageSelect() + " WHERE m.patient_id=? ORDER BY m.id",
+            conversationPatientId);
+    }
+
+    @PostMapping("/messages/delivered")
+    @Transactional
+    public Map<String, Integer> markMessagesDelivered(@RequestBody Map<String, Object> body,
+            HttpServletRequest request) {
+        return acknowledgeMessages(body, request, false);
+    }
+
+    @PostMapping("/messages/seen")
+    @Transactional
+    public Map<String, Integer> markMessagesSeen(@RequestBody Map<String, Object> body,
+            HttpServletRequest request) {
+        return acknowledgeMessages(body, request, true);
+    }
+
+    private Map<String, Integer> acknowledgeMessages(Map<String, Object> body,
+            HttpServletRequest request, boolean seen) {
+        var a = actor(request);
+        access("messages", a, false);
+        Object rawIds = body.get("message_ids");
+        if (!(rawIds instanceof List<?> suppliedIds) || suppliedIds.size() > 100) {
+            throw bad("Provide up to 100 message IDs.");
+        }
+        var messageIds = suppliedIds.stream().map(this::id).distinct().toList();
+        if (messageIds.isEmpty()) return Map.of("updated", 0);
+
+        String placeholders = String.join(",", Collections.nCopies(messageIds.size(), "?"));
+        String statusUpdate = seen
+            ? "SET delivered_at=COALESCE(m.delivered_at,CURRENT_TIMESTAMP),seen_at=COALESCE(m.seen_at,CURRENT_TIMESTAMP) "
+            : "SET delivered_at=COALESCE(m.delivered_at,CURRENT_TIMESTAMP) ";
+        String recipientSide = patient(a) ? "CLINIC" : "PATIENT";
+        String patientConstraint = patient(a) ? " AND m.patient_id=?" : "";
+        String unacknowledged = seen
+            ? " AND (m.delivered_at IS NULL OR m.seen_at IS NULL)"
+            : " AND m.delivered_at IS NULL";
+        String sql = "UPDATE messages m " + statusUpdate
+            + "WHERE m.id IN (" + placeholders + ") "
+            + "AND CASE WHEN (SELECT role FROM users WHERE username=m.sender)='PATIENT' "
+            + "THEN 'PATIENT' ELSE 'CLINIC' END=?"
+            + patientConstraint + unacknowledged;
+        var arguments = new ArrayList<Object>(messageIds);
+        arguments.add(recipientSide);
+        if (patient(a)) arguments.add(a.get("patient_id"));
+        return Map.of("updated", db.update(sql, arguments.toArray()));
     }
 
     @GetMapping("/records/patients/archived-references")
@@ -783,6 +857,39 @@ public class ClinicApi {
         return Map.of("id", rid);
     }
 
+    @PostMapping("/appointments/{appointmentId}/cancel")
+    @Transactional
+    public Map<String, Object> cancelPatientAppointment(@PathVariable long appointmentId, HttpServletRequest request) {
+        var a = actor(request);
+        if (!patient(a)) throw denied();
+
+        var appointment = row("SELECT * FROM \"appointments\" WHERE id=? FOR UPDATE", appointmentId);
+        if (!Objects.equals(String.valueOf(a.get("patient_id")), String.valueOf(appointment.get("patient_id")))) {
+            throw denied();
+        }
+        if (!"Pending".equals(appointment.get("status"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Only pending appointment requests can be cancelled.");
+        }
+
+        String oldReason = Objects.toString(appointment.get("reason"), "").trim();
+        String cancellationReason = oldReason.isBlank()
+            ? "Cancelled by patient"
+            : oldReason + "\nCancelled by patient";
+        int updated = db.update("""
+            UPDATE appointments SET status='Cancelled',reason=?
+            WHERE id=? AND patient_id=? AND status='Pending'
+            """, cancellationReason, appointmentId, a.get("patient_id"));
+        if (updated != 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This appointment request is no longer pending.");
+        }
+
+        var cancelled = new LinkedHashMap<>(appointment);
+        cancelled.put("status", "Cancelled");
+        cancelled.put("reason", cancellationReason);
+        log(a, "CANCEL", "appointments", appointmentId, safe(appointment), safe(cancelled));
+        return Map.of("ok", true, "status", "Cancelled");
+    }
+
     @PutMapping("/records/{t}/{rid}")
     @Transactional
     public Map<String, Boolean> edit(@PathVariable
@@ -795,6 +902,10 @@ public class ClinicApi {
         var old = row("SELECT * FROM \"" + t + "\" WHERE id=? FOR UPDATE", rid);
         if (t.equals("patients") && old.get("archived_at") != null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Active patient record not found");
+        }
+        if (t.equals("appointments") && "Cancelled".equals(old.get("status"))
+            && b.containsKey("status") && !"Cancelled".equals(b.get("status"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Cancelled appointments cannot be approved or reopened.");
         }
         if (t.equals("income") && old.get("payment_id") != null) throw bad("Payment-linked income cannot be edited directly");
         if (t.equals("users") && id(a.get("id")) == rid && ((b.containsKey("role") && !Objects.equals(b.get("role"), old.get("role"))) || (b.containsKey("active") && truth(b.get("active")) != truth(old.get("active"))))) throw bad("Cannot change your own role or activation here");

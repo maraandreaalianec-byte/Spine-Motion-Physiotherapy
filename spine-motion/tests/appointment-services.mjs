@@ -61,7 +61,7 @@ assert.match(recordsSource, /Services and rates data is unavailable/);
 assert.match(recordsSource, /body: JSON\.stringify\(v\)/);
 assert.match(recordsSource, /\$\{o\.visit_date\} · \$\{o\.service_name\}/);
 const calendarSource = await readFile(new URL('../frontend/src/components/Calendar.jsx', import.meta.url), 'utf8');
-assert.match(calendarSource, /a\.service_name/);
+assert.match(calendarSource, /appointment\.service_name/);
 const displaySource = await readFile(new URL('../frontend/src/components/Common.jsx', import.meta.url), 'utf8');
 assert.match(displaySource, /field\.key === 'appointment_id' && match/);
 assert.match(displaySource, /field\.key === 'service_id' && record\?\.service_name/);

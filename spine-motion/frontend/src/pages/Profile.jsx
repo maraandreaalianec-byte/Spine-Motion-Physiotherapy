@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { Heading, useData, Display } from '../components/Common';
 import modules from '../services/modules.json';
 import { canView } from '../services/permissions';
+import { formatDateOfBirth } from '../services/dateFormatting';
 export default function Profile({ user }) {
     const { id } = useParams();
     const types = [
@@ -28,7 +29,9 @@ export default function Profile({ user }) {
             {modules[tab].fields.map(f => <div className="listrow" key={f.key}>
                 <span className="muted">{f.label}</span>
                 <span style={{ maxWidth: '65%', whiteSpace: 'pre-wrap' }}>
-                    <Display value={r[f.key]} field={f}/>
+                    {tab === 'patients' && f.key === 'birth_date'
+                        ? formatDateOfBirth(r[f.key])
+                        : <Display value={r[f.key]} field={f}/>}
                 </span>
             </div>)}
         </section>) : <p className="card empty">No records in this section.</p>}

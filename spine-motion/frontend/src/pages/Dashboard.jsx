@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useData, Heading, Stat, Status } from '../components/Common';
 import { money, today } from '../services/api';
+import { formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
 import { canView, canWrite, canViewReports } from '../services/permissions';
 
 // Owner and Staff share this layout. Only authorized cards and actions are displayed.
@@ -119,7 +120,7 @@ export default function Dashboard({ user }) {
             {patient && <section className="card">
                 <h2>Appointment requests and history</h2>
                 {appointments.length ? appointments.slice(0, 8).map(visit => <div className="listrow" key={visit.id}>
-                    <span>{visit.visit_date} · {String(visit.visit_time).slice(0, 5)}</span><Status value={visit.status}/>
+                    <span>{formatAppointmentDate(visit.visit_date)} · {formatAppointmentTime(visit.visit_time)}</span><Status value={visit.status}/>
                 </div>) : <p className="empty">No appointments scheduled yet.</p>}
             </section>}
             {bothFinancial && <section className="card">
