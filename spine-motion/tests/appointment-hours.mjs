@@ -4,6 +4,7 @@ import {
     CLINIC_TIME_ZONE,
     clinicScheduleForDate,
     isClinicAppointmentTime,
+    isSameAppointmentTime,
 } from '../frontend/src/services/appointmentSchedule.js';
 
 assert.equal(CLINIC_TIME_ZONE, 'Asia/Manila');
@@ -30,10 +31,13 @@ assert.equal(isClinicAppointmentTime('2026-11-30', '18:15'), false);
 assert.equal(isClinicAppointmentTime('2026-11-28', '17:30'), true);
 assert.equal(isClinicAppointmentTime('2026-11-29', '09:00'), false);
 assert.equal(isClinicAppointmentTime('2026-11-30', '09:00'), false);
+assert.equal(isClinicAppointmentTime('2026-11-30', '18:00:10'), false);
+assert.equal(isSameAppointmentTime('09:00:00', '09:00'), true);
+assert.equal(isSameAppointmentTime('09:00:10', '09:00'), false);
 
 const recordsSource = await readFile(new URL('../frontend/src/pages/Records.jsx', import.meta.url), 'utf8');
 assert.match(recordsSource, /Select appointment time\./);
-assert.match(recordsSource, /disabled={!form\.visit_date \|\| appointmentSchedule\.closed}/);
+assert.match(recordsSource, /disabled={!form\.visit_date \|\| \(appointmentSchedule\.closed && !unchangedAppointmentTime\)}/);
 assert.match(recordsSource, /if \(schedule\.closed\)/);
 assert.match(recordsSource, /isClinicAppointmentTime\(v\.visit_date, v\.visit_time\)/);
 assert.match(recordsSource, /visit_time: isClinicAppointmentTime\(nextValue, current\.visit_time\)/);

@@ -22,13 +22,18 @@ created = call(owner, '/records/users', 'POST', dict(username=username, name='Fi
 staff = client()
 call(staff, '/login', 'POST', dict(username=username, password=password, portal='clinic'))
 try:
+    patient_id = call(owner, '/records/patients', 'POST', dict(name='Fictional Permission Test Patient',
+        birth_date='1999-01-01', mobile='09170000000', condition_name='Test only',
+        consent=True, consent_date='2025-01-01'))['id']
     policy = dict.fromkeys(original, 'none')
     policy['patients'] = 'view'
     call(owner, '/permissions/staff', 'PUT', policy)
     assert call(staff, '/me')['permissions']['patients'] == 'view'
     call(staff, '/records/patients')
     call(staff, '/records/patients', 'POST', {}, expected=403)
-    call(staff, '/records/patients/1', 'DELETE', expected=403)
+    call(staff, f'/records/patients/{patient_id}', 'PUT', {}, expected=403)
+    assert call(staff, f'/records/patients/{patient_id}', 'DELETE')['ok'] is True
+    assert all(row['id'] != patient_id for row in call(staff, '/records/patients'))
     call(staff, '/records/income', expected=403)
     call(staff, '/records/users', expected=403)
     call(staff, '/permissions/staff', expected=403)
@@ -43,7 +48,7 @@ try:
     policy['patients'] = 'none'
     call(owner, '/permissions/staff', 'PUT', policy)
     call(staff, '/records/patients', expected=403)
-    print('PASS: view, edit, revocation, dependency validation, owner-only controls.')
+    print('PASS: view-only deletion, edit restrictions, revocation, dependencies, and owner controls.')
 finally:
     call(owner, '/permissions/staff', 'PUT', original)
     call(owner, '/records/users/' + str(created['id']), 'PUT', {'active': False})

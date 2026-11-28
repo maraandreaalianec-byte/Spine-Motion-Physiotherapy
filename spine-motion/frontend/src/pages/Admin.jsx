@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Heading, useData } from '../components/Common';
-import { api } from '../services/api';
+import { api, today } from '../services/api';
 import modules from '../services/modules.json';
+import { previewRecordImport } from '../services/recordImport';
 export function Audit() {
     const { data, error, loading } = useData(['/audit']);
     const [q, setQ] = useState('');
@@ -56,63 +57,26 @@ export function Password() {
 }
 export function Imports() {
     const [type, setType] = useState('patients'), [rows, setRows] = useState([]), [errors, setErrors] = useState([]), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false);
-    function parseCSV(text) {
-        let row = [], val = '', quoted = false, all = [];
-        for (let i = 0; i < text.length; i++) {
-            const c = text[i];
-            if (c === '"') {
-                if (quoted && text[i + 1] === '"') {
-                    val += '"';
-                    i++;
-                }
-                else
-                    quoted = !quoted;
-            }
-            else if (c === ',' && !quoted) {
-                row.push(val);
-                val = '';
-            }
-            else if (c === '\n' && !quoted) {
-                row.push(val.replace(/\r$/, ''));
-                all.push(row);
-                row = [];
-                val = '';
-            }
-            else
-                val += c;
-        }
-        if (quoted)
-            throw Error('Unclosed CSV quote');
-        if (val || row.length) {
-            row.push(val.replace(/\r$/, ''));
-            all.push(row);
-        }
-        const head = all.shift().map(x => x.replace(/^\uFEFF/, '').trim());
-        return all.filter(r => r.some(Boolean)).map(r => Object.fromEntries(head.map((k, i) => [k, r[i] || ''])));
-    }
+    const selection = useRef(0);
     async function read(file) {
+        const current = ++selection.current;
         setMsg('');
         setRows([]);
         setErrors([]);
         try {
-            const r = parseCSV(await file.text()), old = await api('/records/' + type), m = modules[type];
-            const seen = new Set();
-            let good = [], bad = [];
-            r.forEach((v, i) => {
-                const missing = m.fields.filter(f => f.required && !v[f.key]);
-                const key = JSON.stringify(m.fields.map(f => String(v[f.key] || '')));
-                const duplicate = seen.has(key) || old.some(x => m.fields.every(f => String(x[f.key] ?? '') === String(v[f.key] ?? '')));
-                seen.add(key);
-                if (missing.length || duplicate)
-                    bad.push(`Row ${i + 2}: ${duplicate ? 'possible duplicate' : missing.map(f => f.label).join(', ') + ' required'}`);
-                else
-                    good.push(v);
-            });
-            setRows(good);
-            setErrors(bad);
+            const fields = modules[type].fields;
+            const referenceModules = [...new Set(fields.filter(field => field.type === 'ref').map(field => field.ref))];
+            const [csv, existing, ...references] = await Promise.all([
+                file.text(), api('/records/' + type), ...referenceModules.map(name => api('/records/' + name)),
+            ]);
+            const preview = previewRecordImport(csv, type, fields, existing,
+                Object.fromEntries(referenceModules.map((name, i) => [name, references[i]])), today());
+            if (current !== selection.current) return;
+            setRows(preview.rows);
+            setErrors(preview.errors);
         }
         catch (e) {
-            setErrors([e.message]);
+            if (current === selection.current) setErrors([e.message]);
         }
     }
     async function commit() {
@@ -120,13 +84,13 @@ export function Imports() {
             return;
         setBusy(true);
         let count = 0, failed = [];
-        for (const [i, r] of rows.entries()) {
+        for (const row of rows) {
             try {
-                await api('/records/' + type, { method: 'POST', body: JSON.stringify(r) });
+                await api('/records/' + type, { method: 'POST', body: JSON.stringify(row.values) });
                 count++;
             }
             catch (e) {
-                failed.push(`Candidate ${i + 1}: ${e.message}`);
+                failed.push(`Row ${row.line}: ${e.message}`);
             }
         }
         setMsg(`${count} records saved; ${failed.length} rejected by server.`);
@@ -137,7 +101,8 @@ export function Imports() {
     return <>
         <Heading title="Previous records import" description="Export Google Sheets as CSV, then review before importing."/>
         <section className="card stack">
-            <label>Record type<select value={type} onChange={e => {
+            <label>Record type<select value={type} disabled={busy} onChange={e => {
+        selection.current++;
         setType(e.target.value);
         setRows([]);
         setErrors([]);
@@ -148,16 +113,16 @@ export function Imports() {
     ].map(t => <option key={t} value={t}>{modules[t].title}</option>)}
             </select></label>
             <p className="muted">CSV column headers: {modules[type].fields.map(f => f.key).join(', ')}. Reference fields use database IDs; dates use YYYY-MM-DD. Original dates are retained.</p>
-            <input type="file" accept=".csv" onChange={e => e.target.files[0] && read(e.target.files[0])}/>
+            <input key={type} type="file" accept=".csv" disabled={busy} onChange={e => e.target.files[0] && read(e.target.files[0])}/>
             <div className="notice">{rows.length} candidates ready for server validation · {errors.length} warnings</div>
             {errors.map((e, i) => <div className="error" key={i}>{e}</div>)}
             {rows.length > 0 && <div className="tablewrap">
                 <table>
                     <thead>
-                        <tr>{Object.keys(rows[0]).map(k => <th key={k}>{k}</th>)}</tr>
+                        <tr>{Object.keys(rows[0].values).map(k => <th key={k}>{k}</th>)}</tr>
                     </thead>
                     <tbody>
-                        {rows.slice(0, 20).map((r, i) => <tr key={i}>{Object.values(r).map((v, j) => <td key={j}>{v}</td>)}</tr>)}
+                        {rows.slice(0, 20).map(row => <tr key={row.line}>{Object.values(row.values).map((v, j) => <td key={j}>{v}</td>)}</tr>)}
                     </tbody>
                 </table>
             </div>}
@@ -197,7 +162,7 @@ export function StaffPermissions() {
         <Heading title="Staff permissions" description="Manage access to the shared Clinic Dashboard."/>
         <section className="card stack">
             <p>Owner accounts retain full access. Patient accounts retain access only to their own permitted records. These settings apply to all Staff accounts.</p>
-            <p className="muted">Patient deletion requires its separate explicit delete access and Patients view &amp; edit permission. Other record deletion, account management, imports and audit history remain owner-only. Protected billing and payment records cannot be edited directly.</p>
+            <p className="muted">Staff with View only or View &amp; edit access to Patient records or Appointments can delete eligible records in that module. No access prevents deletion. Other record deletion, account management, imports and audit history remain owner-only. Protected billing and payment records cannot be edited directly.</p>
             {error && <p className="error">{error}</p>}
             {failure && <p className="error" role="alert">{failure}</p>}
             {message && <p className="notice" role="status">{message}</p>}
@@ -207,24 +172,17 @@ export function StaffPermissions() {
                         <thead><tr><th>Module</th><th>Staff access</th><th>Required reference access</th></tr></thead>
                         <tbody>
                             {Object.entries(permissions).map(([module, level]) => <tr key={module}>
-                                <td>{module === 'patient_delete' ? 'Patient record deletion' : modules[module]?.title || module}</td>
-                                <td><select aria-label={`${module === 'patient_delete' ? 'Patient record deletion' : modules[module]?.title || module} staff access`} value={level}
+                                <td>{modules[module]?.title || module}</td>
+                                <td><select aria-label={`${modules[module]?.title || module} staff access`} value={level}
                                     disabled={saving} onChange={event => {
                                         setDraft({ ...permissions, [module]: event.target.value });
                                         setMessage('');
                                     }}>
-                                    {module === 'patient_delete' ? <>
-                                        <option value="none">No access</option>
-                                        <option value="edit">Delete patients</option>
-                                    </> : <>
-                                        <option value="none">No access</option>
-                                        <option value="view">View only</option>
-                                        <option value="edit">View &amp; edit</option>
-                                    </>}
+                                    <option value="none">No access</option>
+                                    <option value="view">View only</option>
+                                    <option value="edit">View &amp; edit</option>
                                 </select></td>
-                                <td className="muted">{module === 'patient_delete'
-                                    ? 'Requires Patients view & edit permission'
-                                    : [...new Set((modules[module]?.fields || []).filter(field => field.type === 'ref').map(field => modules[field.ref]?.title || field.ref))].join(', ') || '—'}</td>
+                                <td className="muted">{[...new Set((modules[module]?.fields || []).filter(field => field.type === 'ref').map(field => modules[field.ref]?.title || field.ref))].join(', ') || '—'}</td>
                             </tr>)}
                         </tbody>
                     </table>

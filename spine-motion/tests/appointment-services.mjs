@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
-    APPOINTMENT_SERVICE_NAMES,
     appointmentPayload,
     resolveAppointmentServiceId,
 } from '../frontend/src/services/appointmentServices.js';
-
-assert.deepEqual(APPOINTMENT_SERVICE_NAMES, ['Physical Therapy', 'Scoliosis Therapy']);
 
 const configuredServices = [
     { id: 21, name: 'Physical Therapy' },
@@ -26,6 +23,11 @@ const physicalTherapyRequest = appointmentPayload({
 }, configuredServices);
 assert.equal(physicalTherapyRequest.service_id, '21');
 assert.equal(physicalTherapyRequest.patient_id, '4');
+assert.equal(appointmentPayload({ service_id: 'Schroth Therapy' }, [
+    ...configuredServices, { id: 23, name: 'Schroth Therapy' },
+]).service_id, '23');
+assert.equal(appointmentPayload({ service_id: 'Legacy service' }, [],
+    { service_id: 99, service_name: 'Legacy service' }).service_id, '99');
 
 assert.throws(
     () => resolveAppointmentServiceId('Physical Therapy', configuredServices.slice(1)),
@@ -40,7 +42,7 @@ assert.throws(
 );
 assert.throws(
     () => appointmentPayload({ service_id: '' }, configuredServices),
-    /Select Physical Therapy or Scoliosis Therapy/,
+    /Select a service/,
 );
 
 const moduleDefinitions = JSON.parse(await readFile(

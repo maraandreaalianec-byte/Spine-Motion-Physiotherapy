@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { api, money } from '../services/api';
 export function useData(paths) {
     const [data, setData] = useState({}), [error, setError] = useState(''), [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
+    const refresh = useCallback(() => setRevision(v => v + 1), []);
     const key = paths.join('|');
     useEffect(() => {
         let live = true;
@@ -24,7 +25,7 @@ export function useData(paths) {
         };
     }, [key, revision]);
     return {
-        data, error, loading, refresh: () => setRevision(v => v + 1)
+        data, error, loading, refresh
     };
 }
 export function Heading({ title, description, children }) {

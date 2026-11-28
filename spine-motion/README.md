@@ -1,10 +1,10 @@
 # Spine & Motion Physiotherapy Clinic Management and Financial Monitoring System
 
-React / Vite + Java 17 / Spring Boot 3.4.5 + Spring Security / JDBC + Supabase PostgreSQL. Owner and Staff share the Clinic Dashboard; Patient uses the Patient Dashboard. All accounts use the custom Java authentication system, not Supabase Auth.
+React / Vite + Java 17 / Spring Boot 4.2.0 + Spring Security / JDBC + Supabase PostgreSQL. Owner and Staff share the Clinic Dashboard; Patient uses the Patient Dashboard. All accounts use the custom Java authentication system, not Supabase Auth.
 
 ## Important: verification status
 
-`mvn clean verify` passed previously; the latest `mvn verify` passed all 13 backend tests, including database-free appointment and patient-ID validation. `npm run build` and the API, permission, appointment-service, and patient-search frontend checks passed. The appointment form requires an explicit service choice and uses the existing `services` / `service_id` relationship; the Owner/Staff patient search uses authorized patient records and submits the selected database ID. The Patient Portal still associates requests with the signed-in patient. No patient or appointment test records were created. Spring Boot and Vite are running on ports 8080 and 5173; direct and proxied readiness checks confirmed database/schema readiness. The Spring Boot process was not restarted, so restart it to load the updated Java API. Live patient search and appointment persistence were not tested with an authenticated database session. `npm audit` still reports two moderate React Router advisories; its fix requires a major v7 upgrade, so no automatic dependency change was made. Do not use real patient or financial data for fictional tests. See `docs/repair-report.md`, `docs/verification-results.md` and `docs/requirements-coverage.md`.
+`mvn verify` passed 26 backend tests. All nine frontend checks and the Vite production build passed. The updated React Router lockfile returned zero findings in `npm audit`. Authentication, Staff permissions, concurrent bookings, billing, receipts, and dashboard navigation were exercised using fictional records in disposable PostgreSQL. The hosted Supabase project was outside this verification run. See `docs/requirements-coverage.md` for the earlier workbook coverage review.
 
 ## 1. Prepare Windows / VS Code
 
@@ -16,7 +16,7 @@ React / Vite + Java 17 / Spring Boot 3.4.5 + Spring Security / JDBC + Supabase P
    node -v
    npm -v
    ```
-   Maven must report a Java 17 or 21 runtime. If Maven is not recognized, add Maven's `bin` folder to PATH and reopen VS Code. Do not use MySQL.
+   The project compiles for Java 17. Spring Boot also supports the Java 21 and Java 26 runtimes. If Maven is not recognized, add Maven's `bin` folder to PATH and reopen VS Code. Do not use MySQL.
 3. In Supabase Dashboard, ensure the project is active and the Session pooler settings match the provided host/port/user. Back up your database before migrations. Never place the database password in frontend files, a public repository, chat, or a command-line argument. Rotate any previously shared password.
 
 ## 2. Start the backend (Terminal 1)
@@ -44,7 +44,17 @@ Enter an initial owner password (at least 12 characters, maximum 72 UTF-8 bytes)
 Invoke-RestMethod http://127.0.0.1:8080/api/health
 ```
 
-Expected when ready: `backend`, `database`, `schema`, and `ready` are all `True`. The endpoint actually runs `SELECT 1` and verifies the required schema and 18 tables with SELECT privileges. It returns HTTP 503 when not ready; this does not test every table column, constraint, or workflow.
+Expected when ready: `backend`, `database`, `schema`, and `ready` are all `True`. The endpoint runs `SELECT 1` and checks the required schema and 20 tables with SELECT privileges. It returns HTTP 503 when those checks fail.
+
+To run the standalone, read-only `DatabaseCheck.java` utility, use a PowerShell session that already has the `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` environment variables set. From `backend`:
+
+```powershell
+mvn test-compile dependency:build-classpath "-Dmdep.outputFile=target/database-check-classpath.txt"
+$databaseCheckClasspath = (Get-Content target/database-check-classpath.txt -Raw).Trim()
+java -cp "target/test-classes;$databaseCheckClasspath" DatabaseCheck
+```
+
+For automatic email reminders, set `SPRING_MAIL_HOST`, `SPRING_MAIL_PORT` and `CLINIC_REMINDER_FROM` in the Java process environment. For an authenticated SMTP relay, also set `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD` and `SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH=true`. The relay must support STARTTLS. Create an Email setting with a positive lead time on the Reminder settings page. Templates can use `{date}` and `{time}` for Manila clinic time. The same page shows delivery status and lets the owner retry failures while the appointment is still upcoming.
 
 If the server is not reachable, review Terminal 1 for the first underlying `Caused by:`. If port 8080 is occupied, identify the process with `Get-NetTCPConnection -LocalPort 8080 -State Listen`; stop only an old backend you recognize. A failure before the health endpoint is available is a startup problem, not proof of a Supabase failure.
 

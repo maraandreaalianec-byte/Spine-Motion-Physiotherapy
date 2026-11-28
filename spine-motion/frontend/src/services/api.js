@@ -59,7 +59,9 @@ export async function checkHealth() {
 
 export async function api(path, options = {}) {
     const method = (options.method || 'GET').toUpperCase();
-    const headers = { 'Content-Type': 'application/json', ...options.headers };
+    const headers = options.body instanceof FormData
+        ? { ...options.headers }
+        : { 'Content-Type': 'application/json', ...options.headers };
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
         const csrf = await request('/csrf');
         headers['X-CSRF-TOKEN'] = csrf.token;

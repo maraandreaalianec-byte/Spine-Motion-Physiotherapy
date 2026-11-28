@@ -27,31 +27,23 @@ public class DatabaseCheck {
         try (Connection connection = DriverManager.getConnection(url, credentials);
              Statement statement = connection.createStatement();
              ResultSet result = statement.executeQuery(
-                     "SELECT current_database(), current_user, "
-                     + "has_database_privilege(current_user, current_database(), 'CREATE'), "
+                     "SELECT has_database_privilege(current_user, current_database(), 'CREATE'), "
                      + "to_regnamespace('spine_motion') IS NOT NULL")) {
             result.next();
             System.out.println("[OK] PostgreSQL authentication and query succeeded.");
-            System.out.println("Database: " + result.getString(1));
-            System.out.println("Database role: " + result.getString(2));
-            System.out.println("Can create schema: " + result.getBoolean(3));
-            System.out.println("Clinic schema exists: " + result.getBoolean(4));
-            if (!result.getBoolean(3) && !result.getBoolean(4)) {
+            System.out.println("Can create schema: " + result.getBoolean(1));
+            System.out.println("Clinic schema exists: " + result.getBoolean(2));
+            if (!result.getBoolean(1) && !result.getBoolean(2)) {
                 System.err.println("[ERROR] Database role cannot create the required clinic schema.");
                 System.exit(3);
             }
         } catch (SQLException error) {
             System.err.println("[DATABASE ERROR] SQLState: " + error.getSQLState());
-            for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-                String message = String.valueOf(cause.getMessage()).replace(password, "[REDACTED]");
-                System.err.println(cause.getClass().getSimpleName() + ": " + message);
-            }
             String errMsg = String.valueOf(error.getMessage());
             if (errMsg.contains("tenant/user") && errMsg.contains("not found")) {
                 System.err.println("\n[SUPABASE NOTE] 'tenant/user not found' indicates one of the following:");
-                System.err.println("1. Your Supabase project is PAUSED. Free tier Supabase projects pause after 7 days of inactivity. Go to https://supabase.com/dashboard and click 'Restore project'.");
-                System.err.println("2. Your Session pooler Host or User does not match your active Supabase project. Check Supabase Dashboard > Connect > Session pooler.");
-            } else if (errMsg.contains("password authentication failed")) {
+                System.err.println("Check that your project is active and that the Session pooler settings match Supabase Dashboard > Connect.");
+            } else if ("28P01".equals(error.getSQLState())) {
                 System.err.println("\n[SUPABASE NOTE] Incorrect database password. Check your Supabase database password in Project Settings > Database.");
             }
             System.exit(4);

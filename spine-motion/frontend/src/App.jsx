@@ -82,7 +82,7 @@ export default function App() {
             />)}
             {!patient && canView(user, 'patients') && <Route path="/patients/:id" element={<Profile user={user}/>}/>}
             <Route path="/password" element={<Password />}/>
-            {canViewReports(user) && <Route path="/reports" element={<Reports />}/>}
+            {canViewReports(user) && <Route path="/reports" element={<Reports user={user}/>}/>}
             {owner && <>
                 <Route path="/permissions" element={<StaffPermissions />}/>
                 <Route path="/imports" element={<Imports />}/>

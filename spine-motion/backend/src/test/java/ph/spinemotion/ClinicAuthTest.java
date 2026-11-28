@@ -1,9 +1,11 @@
 package ph.spinemotion;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
@@ -15,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,7 +48,7 @@ class ClinicAuthTest {
         assertTrue(database.queries.contains(USER_LOOKUP));
         assertTrue(encoder.matches("a fictional password",
             (String) database.userByUsername.get("password_hash")));
-        assertFalse(((Map<?, ?>) result.getBody()).containsKey("password_hash"));
+        assertFalse(((Map<?, ?>) Objects.requireNonNull(result.getBody())).containsKey("password_hash"));
 
         MockHttpSession session = (MockHttpSession) request.getSession(false);
         assertNotNull(session);
@@ -98,11 +101,11 @@ class ClinicAuthTest {
 
     private static ClinicApi api(AuthJdbcTemplate database, BCryptPasswordEncoder encoder)
             throws Exception {
-        return new ClinicApi(database, encoder, new ObjectMapper(), null,
+        return new ClinicApi(database, encoder, new JsonMapper(), null,
             new HttpSessionSecurityContextRepository());
     }
 
-    private static Map<String, Object> user(String role, String hash, Long patientId) {
+    private static Map<String, @Nullable Object> user(String role, String hash, Long patientId) {
         var row = publicUser(role, patientId);
         row.put("password_hash", hash);
         row.put("failed_attempts", 0);
@@ -110,8 +113,8 @@ class ClinicAuthTest {
         return row;
     }
 
-    private static Map<String, Object> publicUser(String role, Long patientId) {
-        var row = new LinkedHashMap<String, Object>();
+    private static Map<String, @Nullable Object> publicUser(String role, Long patientId) {
+        var row = new LinkedHashMap<String, @Nullable Object>();
         row.put("id", 7L);
         row.put("username", "test_patient");
         row.put("name", "Fictional Patient");
@@ -122,35 +125,42 @@ class ClinicAuthTest {
     }
 
     private static class AuthJdbcTemplate extends JdbcTemplate {
-        private Map<String, Object> userByUsername;
-        private Map<String, Object> userById;
-        private List<Map<String, Object>> patientRows = List.of();
+        private Map<String, @Nullable Object> userByUsername;
+        private Map<String, @Nullable Object> userById;
+        private List<Map<String, @Nullable Object>> patientRows = List.of();
         private final List<String> queries = new ArrayList<>();
         private final List<String> updates = new ArrayList<>();
         private int usernameCount;
         private String lastQuery;
-        private Object[] lastArguments;
+        private @Nullable Object[] lastArguments;
 
         @Override
-        public List<Map<String, Object>> queryForList(String sql, Object... args) {
+        @NonNull
+        public List<Map<String, @Nullable Object>> queryForList(@NonNull String sql, @Nullable Object @Nullable ... args) {
+            return Objects.requireNonNull(rowsFor(sql, args));
+        }
+
+        private List<Map<String, @Nullable Object>> rowsFor(String sql, @Nullable Object @Nullable ... args) {
             queries.add(sql);
             if (USER_LOOKUP.equals(sql)) return userByUsername == null ? List.of() : List.of(userByUsername);
             if (ACTOR_LOOKUP.equals(sql)) return userById == null ? List.of() : List.of(userById);
             if (PATIENT_LOOKUP.equals(sql)) {
                 lastQuery = sql;
-                lastArguments = args;
+                lastArguments = Objects.requireNonNull(args);
                 return patientRows;
             }
             throw new AssertionError("Unexpected test query: " + sql);
         }
 
         @Override
-        public List<Map<String, Object>> queryForList(String sql) {
+        @NonNull
+        public List<Map<String, @Nullable Object>> queryForList(@NonNull String sql) {
             return queryForList(sql, new Object[0]);
         }
 
         @Override
-        public <T> T queryForObject(String sql, Class<T> requiredType, Object... args) {
+        @Nullable
+        public <T> T queryForObject(@NonNull String sql, @NonNull Class<T> requiredType, @Nullable Object @Nullable ... args) {
             if ("SELECT COUNT(*) FROM users WHERE username=?".equals(sql)) {
                 return requiredType.cast(usernameCount);
             }
@@ -158,12 +168,13 @@ class ClinicAuthTest {
         }
 
         @Override
-        public <T> T queryForObject(String sql, Class<T> requiredType) {
+        @Nullable
+        public <T> T queryForObject(@NonNull String sql, @NonNull Class<T> requiredType) {
             throw new AssertionError("Unexpected test query: " + sql);
         }
 
         @Override
-        public int update(String sql, Object... args) {
+        public int update(@NonNull String sql, @Nullable Object @Nullable ... args) {
             updates.add(sql);
             return 1;
         }

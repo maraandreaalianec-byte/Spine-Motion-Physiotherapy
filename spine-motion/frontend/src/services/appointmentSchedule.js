@@ -62,6 +62,13 @@ export function clinicScheduleForDate(date) {
 }
 
 export function isClinicAppointmentTime(date, time) {
-    const value = String(time || '').slice(0, 5);
+    const text = String(time || '');
+    if (!/^\d{2}:\d{2}(?::00(?:\.0+)?)?$/.test(text)) return false;
+    const value = text.slice(0, 5);
     return clinicScheduleForDate(date).times.some(slot => slot.value === value);
+}
+
+export function isSameAppointmentTime(left, right) {
+    const normalize = time => String(time || '').replace(/\.0+$/, '').replace(/^(\d{2}:\d{2}):00$/, '$1');
+    return normalize(left) === normalize(right);
 }

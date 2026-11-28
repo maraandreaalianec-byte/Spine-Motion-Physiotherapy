@@ -2,27 +2,19 @@ import React, { useState } from 'react';
 import { Heading, Stat, useData } from '../components/Common';
 import { money, today } from '../services/api';
 import { downloadWorkbook } from '../services/export';
-export default function Reports() {
+import { canView } from '../services/permissions';
+import { groupAmounts, incomeRows } from '../services/financialReport';
+export default function Reports({ user }) {
     const { data, error, loading } = useData(['/records/income', '/records/expenses', '/records/bills', '/records/categories']);
     const [start, setStart] = useState(today().slice(0, 7) + '-01'), [end, setEnd] = useState(today()), [type, setType] = useState('net');
+    const [incomeGroup, setIncomeGroup] = useState('entries');
+    const invalidRange = !start || !end || start > end;
     const get = k => data['/records/' + k] || [], range = (r, k) => r[k] >= start && r[k] <= end;
     const income = get('income').filter(r => range(r, 'transaction_date')), expenses = get('expenses').filter(r => range(r, 'transaction_date')), bills = get('bills').filter(r => Number(r.balance) > 0 && range(r, 'bill_date'));
     const sum = (r, k = 'amount') => r.reduce((s, x) => s + Number(x[k] || 0), 0);
-    const grouped = Object.entries(expenses.reduce((o, r) => {
-        const k = get('categories').find(c => c.id === r.category_id)?.name || 'Other';
-        o[k] = (o[k] || 0) + Number(r.amount);
-        return o;
-    }, {}));
-    const rows = type === 'net' ? [['Income', sum(income)], ['Expenses', sum(expenses)], ['Net income', sum(income) - sum(expenses)]] : type === 'income' ? income.map(r => [r.description, Number(r.amount)]) : type === 'expenses' ? grouped : bills.map(r => ['Bill #' + r.id, Number(r.balance)]);
-    function csv() {
-        const quote = v => '"' + String(v).replaceAll('"', '""') + '"';
-        const url = URL.createObjectURL(new Blob(['\uFEFF' + [['Description', 'Amount (PHP)'], ...rows].map(r => r.map(quote).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' }));
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `spine-${type}-${start}-${end}.csv`;
-        a.click();
-        URL.revokeObjectURL(url);
-    }
+    const categories = new Map(get('categories').map(row => [String(row.id), row.name]));
+    const grouped = groupAmounts(expenses, row => categories.get(String(row.category_id)) || 'Other');
+    const rows = type === 'net' ? [['Income', sum(income)], ['Expenses', sum(expenses)], ['Net income', sum(income) - sum(expenses)]] : type === 'income' ? incomeRows(income, incomeGroup) : type === 'expenses' ? grouped : bills.map(r => ['Bill #' + r.id, Number(r.balance)]);
     return <>
         <Heading title="Financial reports" description="Calculated from stored income, expense and billing records."/>
         <section className="card">
@@ -35,19 +27,26 @@ export default function Reports() {
                     <option value="expenses">Expenses by category</option>
                     <option value="unpaid">Outstanding bills</option>
                 </select></label>
+                {type === 'income' && <label>Group by<select value={incomeGroup} onChange={e => setIncomeGroup(e.target.value)}>
+                    <option value="entries">Entries</option>
+                    <option value="day">Day</option>
+                    <option value="week">Week starting Monday</option>
+                    <option value="month">Month</option>
+                    {canView(user, 'services') && <option value="service">Service</option>}
+                </select></label>}
                 <button
                     className="btn outline"
-                    disabled={loading || !!error || start > end}
+                    disabled={loading || !!error || invalidRange}
                     onClick={() => window.print()}
                 >Print / save PDF</button>
                 <button
                     className="btn"
-                    disabled={loading || !!error || start > end}
+                    disabled={loading || !!error || invalidRange}
                     onClick={() => downloadWorkbook([['Spine & Motion Physiotherapy'], ['Reporting period', start + ' to ' + end], ['Description', 'Amount (PHP)'], ...rows], `spine-${type}-${start}-${end}.xlsx`)}
                 >Export Excel</button>
             </div>
             {error && <p className="error">{error}</p>}
-            {loading ? <p>Loading…</p> : start > end ? <p className="error">Start date must not be after end date.</p> : <>
+            {loading ? <p>Loading…</p> : error ? null : invalidRange ? <p className="error">Enter a valid date range.</p> : <>
                 <div className="report-caption">
                     <h2>Spine &amp; Motion Physiotherapy</h2>
                     <p>{start} to {end}</p>

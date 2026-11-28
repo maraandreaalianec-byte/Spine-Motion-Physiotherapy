@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import Calendar from '../components/Calendar';
 import { canView, canWrite } from '../services/permissions';
 import { Link } from 'react-router-dom';
 import modules from '../services/modules.json';
 import { api, today, money } from '../services/api';
-import { APPOINTMENT_SERVICE_NAMES, appointmentPayload } from '../services/appointmentServices';
-import { clinicScheduleForDate, isClinicAppointmentTime } from '../services/appointmentSchedule';
+import { appointmentPayload } from '../services/appointmentServices';
+import { clinicScheduleForDate, isClinicAppointmentTime, isSameAppointmentTime } from '../services/appointmentSchedule';
 import { filterPatients } from '../services/patientSearch';
 import { useData, Heading, Modal, Display, Status } from '../components/Common';
 const statusField = { key: 'status', label: 'Status', type: 'text' };
@@ -17,15 +17,32 @@ export default function Records({ module, user }) {
     // Load this module and the related records used by dropdown fields.
     const refsNeeded = [...new Set(m.fields.filter(f => f.type === 'ref').map(f => f.ref))];
     const paths = [...new Set([module, ...refsNeeded.filter(t => canView(user, t))])].map(x => '/records/' + x);
+    if (module === 'reminders' && owner) paths.push('/reminders/deliveries');
+    if (!patient && refsNeeded.includes('patients') && canView(user, 'patients')) {
+        paths.push('/records/patients/archived-references');
+    }
     const { data, error, loading, refresh } = useData(paths);
     const records = data['/records/' + module] || [];
     const refs = Object.fromEntries(refsNeeded.map(t => [t, data['/records/' + t] || []]));
+    if (refs.patients && data['/records/patients/archived-references']?.length) {
+        const patients = [...refs.patients, ...data['/records/patients/archived-references']];
+        refs.patients = [...new Map(patients.map(row => [row.id, row])).values()];
+    }
     const [q, setQ] = useState(''), [status, setStatus] = useState(''), [start, setStart] = useState(''), [end, setEnd] = useState(''), [form, setForm] = useState(null), [detail, setDetail] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [patientSearch, setPatientSearch] = useState(''), [patientResultsOpen, setPatientResultsOpen] = useState(false), [activePatientIndex, setActivePatientIndex] = useState(-1);
-    const [deleteTarget, setDeleteTarget] = useState(null), [deleteStep, setDeleteStep] = useState(0), [deletePhrase, setDeletePhrase] = useState(''), [deleteBusy, setDeleteBusy] = useState(false), [deleteError, setDeleteError] = useState(''), [deleteSuccess, setDeleteSuccess] = useState('');
+    const [deleteTarget, setDeleteTarget] = useState(null), [deleteStep, setDeleteStep] = useState(0), [deleteBusy, setDeleteBusy] = useState(false), [deleteError, setDeleteError] = useState(''), [deleteSuccess, setDeleteSuccess] = useState('');
+    const [patientAction, setPatientAction] = useState(null);
+    const deleteInFlight = useRef(false);
+    const [receipt, setReceipt] = useState(null);
     const appointmentSchedule = module === 'appointments' && form
         ? clinicScheduleForDate(form.visit_date)
         : null;
-    const patientMatches = filterPatients(refs.patients || [], patientSearch);
+    const currentAppointment = module === 'appointments' && form?.id
+        ? records.find(row => String(row.id) === String(form.id))
+        : null;
+    const unchangedAppointmentTime = currentAppointment && form.visit_date === currentAppointment.visit_date
+        && isSameAppointmentTime(form.visit_time, currentAppointment.visit_time);
+    const serviceNames = [...new Set(refs.services?.map(service => service.name).filter(Boolean))];
+    const patientMatches = filterPatients((refs.patients || []).filter(row => !row.archived_at), patientSearch);
     let visible = m.fields.filter(f => ![
         'password', 'instructions', 'subjective', 'objective', 'assessment', 'plan', 'template', 'description', 'reason', 'meeting_link', 'address', 'consent_date'
     ].includes(f.key));
@@ -41,11 +58,15 @@ export default function Records({ module, user }) {
     // Control which actions appear in the UI. The API also checks permissions.
     const writable = canWrite(user, module);
     const editable = writable && !patient && !['bills', 'payments', 'messages'].includes(module);
-    const deletable = module === 'patients'
-        ? owner || user.role === 'STAFF' && canWrite(user, 'patients') && user.permissions?.patient_delete === 'edit'
+    const confirmDeletion = module === 'patients' || module === 'appointments';
+    const deletionLabel = module === 'patients' ? 'patient record' : 'appointment';
+    const removingByArchive = module === 'patients' && patientAction === 'archive';
+    const deletable = confirmDeletion
+        ? !patient && canView(user, module)
         : owner && !['users', 'bills', 'payments', 'messages'].includes(module);
     function begin(row) {
         setErr('');
+        setReceipt(null);
         if (module === 'appointments' && !patient && !row) {
             setPatientSearch('');
             setPatientResultsOpen(false);
@@ -71,14 +92,16 @@ export default function Records({ module, user }) {
                 throw new Error('Select a patient from the search results.');
             }
             if (module === 'appointments') {
-                const schedule = clinicScheduleForDate(v.visit_date);
-                if (schedule.closed) {
-                    throw new Error('Clinic is closed on Sundays.');
+                if (!unchangedAppointmentTime) {
+                    const schedule = clinicScheduleForDate(v.visit_date);
+                    if (schedule.closed) {
+                        throw new Error('Clinic is closed on Sundays.');
+                    }
+                    if (!isClinicAppointmentTime(v.visit_date, v.visit_time)) {
+                        throw new Error('Select an available appointment time during clinic hours.');
+                    }
                 }
-                if (!isClinicAppointmentTime(v.visit_date, v.visit_time)) {
-                    throw new Error('Select an available appointment time during clinic hours.');
-                }
-                const current = records.find(row => String(row.id) === String(form.id));
+                const current = currentAppointment;
                 const currentServiceUnchanged = current && String(v.service_id) === String(current.service_name || '');
                 if (!currentServiceUnchanged && !canView(user, 'services')) {
                     throw new Error('Your account needs View access to Services and rates before scheduling appointments.');
@@ -92,7 +115,17 @@ export default function Records({ module, user }) {
                 v.status = 'Pending';
             if (module === 'bills' && !v.discount)
                 v.discount = 0;
-            await api('/records/' + module + (form.id ? '/' + form.id : ''), { method: form.id ? 'PUT' : 'POST', body: JSON.stringify(v) });
+            const path = '/records/' + module + (form.id ? '/' + form.id : '');
+            const method = form.id ? 'PUT' : 'POST';
+            if (module === 'expenses' && receipt) {
+                if (receipt.size === 0 || receipt.size > 5 * 1024 * 1024) throw new Error('Choose a receipt file up to 5 MB.');
+                const body = new FormData();
+                body.append('record', new Blob([JSON.stringify(v)], { type: 'application/json' }));
+                body.append('receipt', receipt);
+                await api(path, { method, body });
+            } else {
+                await api(path, { method, body: JSON.stringify(v) });
+            }
             setForm(null);
             refresh();
         }
@@ -105,11 +138,29 @@ export default function Records({ module, user }) {
     }
     // Ask for confirmation before requesting record deletion.
     async function del(row) {
-        if (module === 'patients') {
-            if (!deletable) return;
+        if (confirmDeletion) {
+            if (!deletable || deleteInFlight.current) return;
+            if (module === 'patients') {
+                deleteInFlight.current = true;
+                setDeleteBusy(true);
+                setErr('');
+                setDeleteSuccess('');
+                try {
+                    const preview = await api(`/records/patients/${row.id}/removal-preview`);
+                    if (!['archive', 'delete'].includes(preview?.action)) {
+                        throw new Error('The server did not confirm how this patient can be removed. Refresh and try again.');
+                    }
+                    setPatientAction(preview.action);
+                } catch (e) {
+                    setErr(e.message);
+                    return;
+                } finally {
+                    deleteInFlight.current = false;
+                    setDeleteBusy(false);
+                }
+            }
             setDeleteTarget(row);
             setDeleteStep(1);
-            setDeletePhrase('');
             setDeleteError('');
             setDeleteSuccess('');
             return;
@@ -124,37 +175,60 @@ export default function Records({ module, user }) {
             setErr(e.message);
         }
     }
-    function closePatientDeletion() {
-        if (deleteBusy) return;
+    function closeDeletion() {
+        if (deleteInFlight.current) return;
         setDeleteTarget(null);
         setDeleteStep(0);
-        setDeletePhrase('');
         setDeleteError('');
+        setPatientAction(null);
     }
-    async function executePatientDeletion() {
-        if (!deleteTarget || deletePhrase !== 'DELETE' || deleteBusy) return;
+    async function executeDeletion() {
+        if (!deletable || !deleteTarget || deleteStep !== 2 || deleteInFlight.current) return;
+        deleteInFlight.current = true;
         setDeleteBusy(true);
         setDeleteError('');
         try {
-            await api(`/records/patients/${deleteTarget.id}`, { method: 'DELETE' });
+            const path = `/records/${module}/${deleteTarget.id}`;
+            const result = await api(module === 'patients' ? `${path}?patientAction=${patientAction}` : path, { method: 'DELETE' });
             setDeleteTarget(null);
             setDeleteStep(0);
-            setDeletePhrase('');
-            setDeleteSuccess('Patient record deleted successfully.');
+            setPatientAction(null);
+            const patientSuccess = result?.archived
+                ? 'Patient archived. Protected history was retained.'
+                : 'Patient record permanently deleted.';
+            setDeleteSuccess(module === 'patients' ? patientSuccess : 'Appointment deleted successfully.');
             refresh();
         }
         catch (e) {
-            setDeleteError(e.message);
+            if (module === 'patients' && e.status === 409) {
+                setDeleteTarget(null);
+                setDeleteStep(0);
+                setPatientAction(null);
+                setErr(e.message);
+                refresh();
+            } else {
+                setDeleteError(e.message);
+            }
         }
         finally {
+            deleteInFlight.current = false;
             setDeleteBusy(false);
+        }
+    }
+    async function retryReminder(id) {
+        setErr('');
+        try {
+            await api(`/reminders/deliveries/${id}/retry`, { method: 'POST' });
+            refresh();
+        } catch (e) {
+            setErr(e.message);
         }
     }
     return <><Heading title={patient && module === 'appointments' ? 'My appointments' : m.title} description={`${records.length} records · ${patient ? 'Your clinic portal' : 'Clinic workspace'}`}>
         {writable && <button className="btn" onClick={() => begin()}>＋ {patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'Add record'}</button>}
-    </Heading>{module === 'patients' && deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{module === 'bills' && <div className="notice">Bills are generated from completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
+    </Heading>{deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{module === 'bills' && <div className="notice">Bills are generated from completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
         {patient ? 'New requests are pending until the clinic approves them.' : 'Use Edit to approve, decline, reschedule or complete appointments. Time conflicts are checked by the server.'}
-    </div>}{module === 'appointments' && !loading && <Calendar
+    </div>}{module === 'appointments' && (!loading || deleteSuccess) && <Calendar
         rows={records}
         patients={refs.patients}
         services={refs.services}
@@ -213,7 +287,7 @@ export default function Records({ module, user }) {
                             <div className="actions">
                                 {module === 'patients' && !patient ? <Link className="btn outline" to={'/patients/' + r.id}>Profile</Link> : <button className="btn outline" onClick={() => setDetail(r)}>View</button>}
                                 {editable && <button className="btn outline" onClick={() => begin(r)}>Edit</button>}
-                                {deletable && <button className="btn danger" onClick={() => del(r)}>Delete</button>}
+                                {deletable && <button type="button" className={confirmDeletion ? 'btn record-delete' : 'btn danger'} disabled={module === 'patients' && deleteBusy} onClick={() => del(r)}>Delete</button>}
                                 {module === 'payments' && <button className="btn outline" onClick={() => {
         setDetail(r);
     }}>Receipt details</button>}
@@ -224,40 +298,46 @@ export default function Records({ module, user }) {
             </table>
             {!rows.length && <p className="empty">No matching records. {writable ? 'Use the add button to get started.' : ''}</p>}
         </div>}
-    </section>{deleteTarget && deleteStep === 1 && <Modal title="Delete patient record?" close={closePatientDeletion}>
+    </section>{deleteTarget && <Modal
+        title={deleteStep === 1
+            ? `${removingByArchive ? 'Archive' : 'Delete'} ${deletionLabel}?`
+            : module === 'patients'
+                ? (removingByArchive ? 'Confirm patient archival' : 'Confirm patient deletion')
+                : 'Confirm appointment deletion'}
+        close={closeDeletion}>
         <div className="stack">
-            <p>Are you sure you want to delete this patient record?</p>
-            <p><strong>Patient ID:</strong> #{deleteTarget.id}<br/><strong>Full name:</strong> {deleteTarget.name}</p>
-            <p>Deleting this patient record may affect associated appointments, treatment records, and account access. Please verify that you have selected the correct record.</p>
-            <div className="formactions">
-                <button type="button" className="btn outline" onClick={closePatientDeletion}>Cancel</button>
-                <button type="button" className="btn danger" onClick={() => {
-                    setDeleteError('');
-                    setDeleteStep(2);
-                }}>Continue</button>
-            </div>
-        </div>
-    </Modal>}{deleteTarget && deleteStep === 2 && <Modal title="Confirm patient deletion" close={closePatientDeletion}>
-        <div className="stack">
-            <p>You are about to remove this patient record. Please confirm your decision before proceeding.</p>
-            <label htmlFor="delete-patient-confirmation">Type DELETE to confirm</label>
-            <input
-                id="delete-patient-confirmation"
-                type="text"
-                placeholder="DELETE"
-                value={deletePhrase}
-                disabled={deleteBusy}
-                onChange={e => setDeletePhrase(e.target.value)}
-            />
+            {deleteStep === 1 ? <>
+                <p>{module === 'patients'
+                    ? (removingByArchive
+                        ? 'This patient has protected history or is already archived. Archiving removes the patient from active records and keeps the database record and its history.'
+                        : 'Permanently delete this patient record and any linked patient login?')
+                    : `Are you sure you want to delete this ${deletionLabel}?`}</p>
+                {module === 'patients' ? <p>
+                    <strong>Patient ID:</strong> #{deleteTarget.id}<br/>
+                    <strong>Full name:</strong> {deleteTarget.name}
+                </p> : <p>
+                    <strong>Appointment ID:</strong> #{deleteTarget.id}<br/>
+                    <strong>Patient:</strong> {refs.patients?.find(row => String(row.id) === String(deleteTarget.patient_id))?.name || `#${deleteTarget.patient_id}`}<br/>
+                    <strong>Service:</strong> {deleteTarget.service_name || refs.services?.find(row => String(row.id) === String(deleteTarget.service_id))?.name || `#${deleteTarget.service_id}`}<br/>
+                    <strong>Date:</strong> {deleteTarget.visit_date}<br/>
+                    <strong>Time:</strong> {String(deleteTarget.visit_time).slice(0, 5)}
+                </p>}
+            </> : <p>{module === 'patients'
+                ? (removingByArchive
+                    ? 'Archive this patient and retain their protected history?'
+                    : 'Are you absolutely sure you want to permanently delete this patient record?')
+                : `Are you absolutely sure you want to delete this ${deletionLabel}?`}</p>}
             {deleteError && <p className="error" role="alert">{deleteError}</p>}
             <div className="formactions">
-                <button type="button" className="btn outline" disabled={deleteBusy} onClick={closePatientDeletion}>Cancel</button>
-                <button
+                <button type="button" className="btn outline" disabled={deleteBusy} onClick={closeDeletion}>Cancel</button>
+                {deleteStep === 1 ? <button type="button" className="btn record-delete" onClick={() => setDeleteStep(2)}>Yes, continue</button> : <button
                     type="button"
-                    className="btn danger"
-                    disabled={deletePhrase !== 'DELETE' || deleteBusy}
-                    onClick={executePatientDeletion}
-                >{deleteBusy ? 'Deleting…' : 'Delete patient'}</button>
+                    className="btn record-delete"
+                    disabled={deleteBusy}
+                    onClick={executeDeletion}
+                >{removingByArchive
+                    ? (deleteBusy ? 'Archiving…' : 'Yes, archive')
+                    : (deleteBusy ? 'Deleting…' : 'Yes, delete')}</button>}
             </div>
         </div>
     </Modal>}{form && <Modal title={form.id ? 'Edit record' : patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'New record'} close={() => setForm(null)}>
@@ -266,7 +346,16 @@ export default function Records({ module, user }) {
             <div className="formgrid">
                 {formFields.map(f => {
         if (module === 'appointments' && f.key === 'meeting_link' && form.visit_type !== 'Online') return null;
+        if (module === 'expenses' && f.key === 'receipt_name') return <div key={f.key} className="field">
+            <label htmlFor="expense-receipt">Receipt attachment</label>
+            <input id="expense-receipt" type="file" onChange={event => setReceipt(event.target.files[0] || null)}/>
+            {form.receipt_name && !receipt && <small className="muted">{form.receipt_name}</small>}
+        </div>;
         let options = f.type === 'ref' ? (refs[f.ref] || []) : [];
+        if (f.ref === 'patients') {
+            const originalPatientId = records.find(row => row.id === form.id)?.[f.key];
+            options = options.filter(row => !row.archived_at || String(row.id) === String(originalPatientId));
+        }
         if (module === 'bills' && f.key === 'appointment_id')
             options = options.filter(a => a.status === 'Completed');
         if (module === 'payments' && f.key === 'bill_id')
@@ -343,8 +432,8 @@ export default function Records({ module, user }) {
                             </div>}
                         </div> : module === 'appointments' && f.key === 'service_id' ? <select id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}>
                             <option value="">Select a service</option>
-                            {APPOINTMENT_SERVICE_NAMES.map(name => <option key={name} value={name}>{name}</option>)}
-                            {value && !APPOINTMENT_SERVICE_NAMES.includes(String(value)) && <option value={value}>{value}</option>}
+                            {serviceNames.map(name => <option key={name} value={name}>{name}</option>)}
+                            {value && !serviceNames.includes(value) && <option value={value}>{value}</option>}
                         </select> : module === 'appointments' && f.key === 'visit_type' ? <select
                             id={f.key}
                             required={f.required}
@@ -364,11 +453,13 @@ export default function Records({ module, user }) {
                             <select
                                 id={f.key}
                                 required={f.required}
-                                disabled={!form.visit_date || appointmentSchedule.closed}
-                                value={String(value).slice(0, 5)}
+                                disabled={!form.visit_date || (appointmentSchedule.closed && !unchangedAppointmentTime)}
+                                value={isClinicAppointmentTime(form.visit_date, value) ? String(value).slice(0, 5) : value}
                                 onChange={e => change(e.target.value)}
                             >
                                 <option value="">Select appointment time.</option>
+                                {unchangedAppointmentTime && !isClinicAppointmentTime(form.visit_date, value)
+                                    && <option value={value}>{value} (current appointment)</option>}
                                 {appointmentSchedule.times.map(time => <option key={time.value} value={time.value}>{time.label}</option>)}
                             </select>
                             <small className="muted">{appointmentSchedule.hours}</small>
@@ -429,5 +520,20 @@ export default function Records({ module, user }) {
             <p className="muted">Internal payment acknowledgement; not a BIR tax invoice.</p>
             <button className="btn" onClick={() => window.print()}>Print / save PDF</button>
         </div>}
-    </Modal>}</>;
+        {module === 'expenses' && detail.has_receipt && <a className="btn outline"
+            href={`/api/records/expenses/${detail.id}/receipt`} download>Download receipt</a>}
+    </Modal>}{module === 'reminders' && owner && <section className="card">
+        <div className="pagehead">
+            <h2>Email reminder delivery</h2>
+            <button type="button" className="btn outline" onClick={refresh} disabled={loading}>Refresh deliveries</button>
+        </div>
+        {(data['/reminders/deliveries'] || []).map(delivery => <div className="listrow" key={delivery.id}>
+            <div><b>Appointment #{delivery.appointment_id}</b>
+                <p className="muted">{delivery.detail || delivery.attempted_at || delivery.scheduled_for}</p></div>
+            <Status value={delivery.status}/>
+            {delivery.status === 'Failed' && <button className="btn outline"
+                onClick={() => retryReminder(delivery.id)}>Retry</button>}
+        </div>)}
+        {!loading && !error && !data['/reminders/deliveries']?.length && <p className="empty">No email deliveries yet.</p>}
+    </section>}</>;
 }

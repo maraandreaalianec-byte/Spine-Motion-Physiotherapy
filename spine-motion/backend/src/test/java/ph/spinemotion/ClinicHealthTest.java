@@ -1,10 +1,14 @@
 package ph.spinemotion;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -19,30 +23,32 @@ class ClinicHealthTest {
     void reportsUnavailableDatabase() throws Exception {
         var db = new ReadinessJdbcTemplate();
         db.databaseAvailable = false;
-        var response = new ClinicApi(db, null, new ObjectMapper(), null, null).health();
+        var response = new ClinicApi(db, null, new JsonMapper(), null, null).health();
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
-        assertEquals(true, response.getBody().get("backend"));
-        assertEquals(false, response.getBody().get("database"));
-        assertEquals(false, response.getBody().get("ready"));
+        var body = Objects.requireNonNull(response.getBody());
+        assertEquals(true, body.get("backend"));
+        assertEquals(false, body.get("database"));
+        assertEquals(false, body.get("ready"));
     }
 
     @Test
     void reportsMissingSchema() throws Exception {
         var db = new ReadinessJdbcTemplate();
         db.schemaExists = false;
-        var response = new ClinicApi(db, null, new ObjectMapper(), null, null).health();
+        var response = new ClinicApi(db, null, new JsonMapper(), null, null).health();
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
-        assertEquals(true, response.getBody().get("database"));
-        assertEquals(false, response.getBody().get("schema"));
+        var body = Objects.requireNonNull(response.getBody());
+        assertEquals(true, body.get("database"));
+        assertEquals(false, body.get("schema"));
     }
 
     @Test
     void reportsReadyOnlyWhenAllRequiredTablesAreAccessible() throws Exception {
         var db = new ReadinessJdbcTemplate();
-        var api = new ClinicApi(db, null, new ObjectMapper(), null, null);
+        var api = new ClinicApi(db, null, new JsonMapper(), null, null);
         var response = api.health();
         assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals(true, response.getBody().get("ready"));
+        assertEquals(true, Objects.requireNonNull(response.getBody()).get("ready"));
         db.missingTable = "spine_motion.users";
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, api.health().getStatusCode());
     }
@@ -53,16 +59,18 @@ class ClinicHealthTest {
         private String missingTable;
 
         @Override
-        public <T> T queryForObject(String sql, Class<T> requiredType) {
+        @Nullable
+        public <T> T queryForObject(@NonNull String sql, @NonNull Class<T> requiredType) {
             return result(sql, requiredType, new Object[0]);
         }
 
         @Override
-        public <T> T queryForObject(String sql, Class<T> requiredType, Object... args) {
+        @Nullable
+        public <T> T queryForObject(@NonNull String sql, @NonNull Class<T> requiredType, @Nullable Object @Nullable ... args) {
             return result(sql, requiredType, args);
         }
 
-        private <T> T result(String sql, Class<T> requiredType, Object... args) {
+        private <T> T result(String sql, Class<T> requiredType, @Nullable Object @Nullable ... args) {
             if (!databaseAvailable) throw new DataAccessResourceFailureException("test only");
             Object result;
             if ("SELECT 1".equals(sql)) {
@@ -70,7 +78,7 @@ class ClinicHealthTest {
             } else if (SCHEMA_QUERY.equals(sql)) {
                 result = schemaExists;
             } else if (TABLE_QUERY.equals(sql)) {
-                result = !args[0].equals(missingTable);
+                result = !Objects.equals(Objects.requireNonNull(args)[0], missingTable);
             } else {
                 throw new AssertionError("Unexpected readiness query: " + sql);
             }

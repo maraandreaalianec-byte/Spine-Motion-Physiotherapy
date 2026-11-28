@@ -245,6 +245,17 @@ nav .ico {
     border-color: #d6b7b7;
 }
 
+.btn.record-delete {
+    color: #b42318;
+    border-color: #b42318;
+    background: transparent;
+}
+
+.btn.record-delete:hover {
+    background: #fce8e6;
+    filter: none;
+}
+
 .btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;

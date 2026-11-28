@@ -1,11 +1,13 @@
 package ph.spinemotion;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementCreator;
 import org.springframework.jdbc.support.KeyHolder;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -22,6 +24,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,8 +34,9 @@ class ClinicAppointmentTest {
     private static final String SERVICE_QUERY = "SELECT id,name FROM services WHERE id=?";
 
     @Test
-    void authorizedStaffCreatesAppointmentWithAnExistingSupportedServiceId() throws Exception {
+    void authorizedStaffCreatesAppointmentWithAnExistingServiceId() throws Exception {
         var database = new AppointmentJdbcTemplate("STAFF", "edit");
+        database.serviceName = "Schroth Therapy";
         var api = api(database);
 
         var result = api.create("appointments", appointment("42"), request(database));
@@ -43,13 +47,12 @@ class ClinicAppointmentTest {
     }
 
     @Test
-    void appointmentCreationRejectsUnsupportedAndDuplicateServiceRecords() throws Exception {
-        var unsupportedDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
-        unsupportedDatabase.serviceName = "Massage";
-        var unsupported = assertThrows(ResponseStatusException.class,
-            () -> api(unsupportedDatabase).create("appointments", appointment("42"), request(unsupportedDatabase)));
-        assertEquals(HttpStatus.BAD_REQUEST, unsupported.getStatusCode());
-        assertEquals(0, unsupportedDatabase.preparedInsertCount);
+    void appointmentCreationRejectsMissingAndDuplicateServiceRecords() throws Exception {
+        var missingDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
+        var missing = assertThrows(ResponseStatusException.class,
+            () -> api(missingDatabase).create("appointments", appointment("999"), request(missingDatabase)));
+        assertEquals(HttpStatus.BAD_REQUEST, missing.getStatusCode());
+        assertEquals(0, missingDatabase.preparedInsertCount);
 
         var duplicateDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
         duplicateDatabase.duplicateAppointmentServiceCount = 2;
@@ -139,14 +142,14 @@ class ClinicAppointmentTest {
             () -> api(database).create("appointments", online, request(database)));
 
         assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
-        assertTrue(rejected.getReason().contains("Add the online consultation link"));
+        assertTrue(Objects.requireNonNull(rejected.getReason()).contains("Add the online consultation link"));
         assertEquals(0, database.preparedInsertCount);
     }
 
     @Test
     void editingAnInClinicAppointmentClearsItsExistingMeetingLink() throws Exception {
         var database = new AppointmentJdbcTemplate("STAFF", "edit");
-        var existing = new LinkedHashMap<String, Object>();
+        var existing = new LinkedHashMap<String, @Nullable Object>();
         existing.put("id", 100L);
         existing.put("patient_id", 3L);
         existing.put("service_id", 42L);
@@ -161,6 +164,32 @@ class ClinicAppointmentTest {
 
         assertTrue(database.updateCalls.stream().anyMatch(call ->
             call.sql.contains("\"meeting_link\"=?") && updatedValue(call, "meeting_link") == null));
+    }
+
+    @Test
+    void reasonIsRequiredForCancellationAndReschedulingButLegacyTimesCanBeEdited() throws Exception {
+        var database = new AppointmentJdbcTemplate("OWNER", "edit");
+        database.existingAppointment = Map.of(
+            "id", 100L, "patient_id", 3L, "service_id", 42L,
+            "visit_date", java.sql.Date.valueOf("2026-11-29"),
+            "visit_time", java.sql.Time.valueOf("09:00:00"),
+            "status", "Scheduled", "visit_type", "In clinic"
+        );
+        var api = api(database);
+        var request = request(database);
+        assertEquals(Boolean.TRUE, api.edit("appointments", 100L,
+            Map.of("visit_date", "2026-11-29", "visit_time", "09:00", "reason", "Note"), request).get("ok"));
+
+        for (var change : List.<Map<String, Object>>of(
+            Map.of("status", "Cancelled", "reason", " "),
+            Map.of("visit_date", "2026-11-30", "visit_time", "18:00")
+        )) {
+            var rejected = assertThrows(ResponseStatusException.class,
+                () -> api.edit("appointments", 100L, change, request));
+            assertTrue(Objects.requireNonNull(rejected.getReason()).contains("Enter the reason"));
+        }
+        assertEquals(Boolean.TRUE, api.edit("appointments", 100L,
+            Map.of("status", "Cancelled", "reason", "Patient called"), request).get("ok"));
     }
 
     @Test
@@ -186,7 +215,7 @@ class ClinicAppointmentTest {
         var conflict = assertThrows(ResponseStatusException.class,
             () -> api(conflictDatabase).create("appointments", appointment("42"), request(conflictDatabase)));
         assertEquals(HttpStatus.BAD_REQUEST, conflict.getStatusCode());
-        assertTrue(conflict.getReason().contains("time slot is already taken"));
+        assertTrue(Objects.requireNonNull(conflict.getReason()).contains("time slot is already taken"));
         assertEquals(0, conflictDatabase.preparedInsertCount);
     }
 
@@ -274,33 +303,20 @@ class ClinicAppointmentTest {
     }
 
     @Test
-    void staffNeedsSeparateDeletePermissionAndPatientEditAccess() throws Exception {
-        var noDelete = new AppointmentJdbcTemplate("STAFF", "edit");
-        noDelete.permissionRows.add(Map.of("module", "patients", "access_level", "edit"));
-        var denied = assertThrows(ResponseStatusException.class,
-            () -> api(noDelete).delete("patients", 3L, request(noDelete)));
-        assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
-        assertTrue(noDelete.updateCalls.isEmpty());
-
-        var viewOnly = new AppointmentJdbcTemplate("STAFF", "edit");
-        viewOnly.permissionRows.add(Map.of("module", "patients", "access_level", "view"));
-        viewOnly.permissionRows.add(Map.of("module", "patient_delete", "access_level", "edit"));
-        var deniedViewOnly = assertThrows(ResponseStatusException.class,
-            () -> api(viewOnly).delete("patients", 3L, request(viewOnly)));
-        assertEquals(HttpStatus.FORBIDDEN, deniedViewOnly.getStatusCode());
-        assertTrue(viewOnly.updateCalls.isEmpty());
-
+    void staffCanDeletePatientsWithModuleAccessAndNeedsNoSeparateGrant() throws Exception {
         var noPatientAccess = new AppointmentJdbcTemplate("STAFF", "edit");
         var deniedNoAccess = assertThrows(ResponseStatusException.class,
             () -> api(noPatientAccess).delete("patients", 3L, request(noPatientAccess)));
         assertEquals(HttpStatus.FORBIDDEN, deniedNoAccess.getStatusCode());
+        assertTrue(noPatientAccess.updateCalls.isEmpty());
 
-        var authorized = new AppointmentJdbcTemplate("STAFF", "edit");
-        authorized.permissionRows.add(Map.of("module", "patients", "access_level", "edit"));
-        authorized.permissionRows.add(Map.of("module", "patient_delete", "access_level", "edit"));
-        assertEquals(Boolean.TRUE, api(authorized).delete("patients", 3L, request(authorized)).get("ok"));
-        assertTrue(authorized.updateCalls.stream().anyMatch(call ->
-            call.sql.equals("DELETE FROM patients WHERE id=?")));
+        for (String level : List.of("view", "edit")) {
+            var authorized = new AppointmentJdbcTemplate("STAFF", "edit");
+            authorized.permissionRows.add(Map.of("module", "patients", "access_level", level));
+            assertEquals(Boolean.TRUE, api(authorized).delete("patients", 3L, request(authorized)).get("ok"));
+            assertTrue(authorized.updateCalls.stream().anyMatch(call ->
+                call.sql.equals("DELETE FROM patients WHERE id=?")));
+        }
     }
 
     @Test
@@ -316,52 +332,125 @@ class ClinicAppointmentTest {
     }
 
     @Test
-    void patientDeletionIsBlockedWhenProtectedRecordsExist() throws Exception {
+    void patientDeletionArchivesProtectedRecordsWithoutDeletingAnyRows() throws Exception {
+        for (String table : List.of("messages", "appointments", "notes", "programs", "bills")) {
+            var database = new AppointmentJdbcTemplate("STAFF", "edit");
+            database.permissionRows.add(Map.of("module", "patients", "access_level", "view"));
+            database.patientDependencyCounts.put(table, 1);
+            database.patientAccounts = List.of(Map.of("id", 88L, "role", "PATIENT"));
+
+            assertEquals(Map.of("ok", true, "archived", true),
+                api(database).delete("patients", 3L, request(database)));
+            assertEquals(2, database.updateCalls.size());
+            assertTrue(database.updateCalls.get(0).sql.startsWith("UPDATE patients SET archived_at="));
+            assertEquals(3L, database.updateCalls.get(0).arguments[0]);
+            var audit = database.updateCalls.get(1);
+            assertTrue(audit.sql.startsWith("INSERT INTO audit_log"));
+            assertEquals("ARCHIVE", audit.arguments[1]);
+            assertEquals("patients", audit.arguments[2]);
+            assertEquals(3L, audit.arguments[3]);
+            assertFalse(String.valueOf(audit.arguments[5]).contains("Test Patient"));
+        }
+    }
+
+    @Test
+    void patientRemovalPreviewIsReadOnlyAndChangedHistoryRequiresNewConfirmation() throws Exception {
         var database = new AppointmentJdbcTemplate("OWNER", "edit");
-        database.patientDependencyCounts.put("appointments", 1);
+        var clinic = api(database);
+        var confirmation = request(database);
+        assertEquals(Map.of("action", "delete"), clinic.previewPatientRemoval(3L, confirmation));
+        assertTrue(database.updateCalls.isEmpty());
 
-        var blocked = assertThrows(ResponseStatusException.class,
-            () -> api(database).delete("patients", 3L, request(database)));
+        database.patientDependencyCounts.put("messages", 1);
+        confirmation.setParameter("patientAction", "delete");
+        var changed = assertThrows(ResponseStatusException.class, () -> clinic.delete("patients", 3L, confirmation));
+        assertEquals(HttpStatus.CONFLICT, changed.getStatusCode());
+        assertTrue(database.updateCalls.isEmpty());
+        assertEquals(Map.of("action", "archive"), clinic.previewPatientRemoval(3L, confirmation));
 
-        assertEquals(HttpStatus.CONFLICT, blocked.getStatusCode());
-        assertTrue(blocked.getReason().contains("appointments"));
+        database.patientDependencyCounts.clear();
+        confirmation.setParameter("patientAction", "archive");
+        assertEquals(HttpStatus.CONFLICT,
+            assertThrows(ResponseStatusException.class, () -> clinic.delete("patients", 3L, confirmation)).getStatusCode());
         assertTrue(database.updateCalls.isEmpty());
     }
 
     @Test
-    void ownerCanGrantPatientDeletionSeparatelyFromPatientEditAccess() throws Exception {
+    void repeatedPatientArchivalDoesNotWriteOrAuditAgain() throws Exception {
+        var database = new AppointmentJdbcTemplate("OWNER", "edit");
+        database.patientArchived = true;
+        assertEquals(Map.of("ok", true, "archived", true),
+            api(database).delete("patients", 3L, request(database)));
+        assertTrue(database.updateCalls.isEmpty());
+    }
+
+    @Test
+    void obsoletePatientDeletionSettingDoesNotChangeStoredPermissions() throws Exception {
         var database = new AppointmentJdbcTemplate("OWNER", "edit");
         database.permissionRows.add(Map.of("module", "patients", "access_level", "edit"));
         database.permissionRows.add(Map.of("module", "appointments", "access_level", "edit"));
         database.permissionRows.add(Map.of("module", "services", "access_level", "view"));
+        database.permissionRows.add(Map.of("module", "patient_delete", "access_level", "none"));
         var request = request(database);
         var proposed = new LinkedHashMap<>(api(database).getStaffPermissions(request));
-        assertEquals("none", proposed.get("patient_delete"));
+        assertFalse(proposed.containsKey("patient_delete"));
         proposed.put("patient_delete", "edit");
 
         api(database).saveStaffPermissions(proposed, request);
 
         assertTrue(database.updateCalls.stream().anyMatch(call ->
-            call.sql.startsWith("INSERT INTO staff_permissions") &&
-                "patient_delete".equals(call.arguments[0]) &&
-                "edit".equals(call.arguments[1])));
+            call.sql.startsWith("UPDATE staff_permissions") && "appointments".equals(call.arguments[1])));
+        assertTrue(database.updateCalls.stream().noneMatch(call ->
+            call.sql.contains("staff_permissions") && Arrays.asList(call.arguments).contains("patient_delete")));
     }
 
     @Test
-    void patientDeletionGrantRequiresPatientsEditPermission() throws Exception {
-        var database = new AppointmentJdbcTemplate("OWNER", "edit");
-        database.permissionRows.add(Map.of("module", "patients", "access_level", "view"));
-        database.permissionRows.add(Map.of("module", "appointments", "access_level", "edit"));
-        database.permissionRows.add(Map.of("module", "services", "access_level", "view"));
-        var request = request(database);
-        var proposed = new LinkedHashMap<>(api(database).getStaffPermissions(request));
-        proposed.put("patient_delete", "edit");
+    void ownerAndStaffWithModuleAccessCanDeleteAndAuditEligibleAppointments() throws Exception {
+        for (var database : List.of(new AppointmentJdbcTemplate("OWNER", "none"),
+                new AppointmentJdbcTemplate("STAFF", "view"), new AppointmentJdbcTemplate("STAFF", "edit"))) {
+            database.existingAppointment = Map.of("id", 12L, "patient_id", 3L);
+            assertTrue(api(database).delete("appointments", 12L, request(database)).get("ok"));
+            assertEquals(2, database.updateCalls.size());
+            var deletion = database.updateCalls.get(0);
+            assertEquals("DELETE FROM appointments WHERE id=?", deletion.sql);
+            assertArrayEquals(new @Nullable Object @Nullable []{12L}, deletion.arguments);
+            var audit = database.updateCalls.get(1);
+            assertTrue(audit.sql.startsWith("INSERT INTO audit_log"));
+            assertEquals("appointments", audit.arguments[2]);
+            assertEquals(12L, audit.arguments[3]);
+        }
+    }
 
-        var rejected = assertThrows(ResponseStatusException.class,
-            () -> api(database).saveStaffPermissions(proposed, request));
+    @Test
+    void appointmentDeletionRejectsUnauthorizedRolesAndMissingRecords() throws Exception {
+        for (String level : List.of("view", "none", "edit")) {
+            var database = new AppointmentJdbcTemplate("STAFF", level);
+            var rejected = assertThrows(ResponseStatusException.class,
+                () -> api(database).delete("appointments", 12L, request(database)));
+            assertEquals("none".equals(level) ? HttpStatus.FORBIDDEN : HttpStatus.NOT_FOUND, rejected.getStatusCode());
+            assertTrue(database.updateCalls.isEmpty());
+        }
+        var patient = new AppointmentJdbcTemplate("PATIENT", "edit");
+        var denied = assertThrows(ResponseStatusException.class,
+            () -> api(patient).delete("appointments", 12L, request(patient)));
+        assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
+        assertTrue(patient.updateCalls.isEmpty());
+    }
 
-        assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
-        assertTrue(database.updateCalls.isEmpty());
+    @Test
+    void appointmentDeletionProtectsNotesBillsAndReminderHistory() throws Exception {
+        var dependencies = Map.of("notes", "treatment notes", "bills", "bill",
+            "appointment_reminder_deliveries", "reminder delivery history");
+        for (var dependency : dependencies.entrySet()) {
+            var database = new AppointmentJdbcTemplate("STAFF", "edit");
+            database.existingAppointment = Map.of("id", 12L, "patient_id", 3L);
+            database.patientDependencyCounts.put(dependency.getKey(), 1);
+            var blocked = assertThrows(ResponseStatusException.class,
+                () -> api(database).delete("appointments", 12L, request(database)));
+            assertEquals(HttpStatus.CONFLICT, blocked.getStatusCode());
+            assertTrue(Objects.requireNonNull(blocked.getReason()).contains(dependency.getValue()));
+            assertTrue(database.updateCalls.isEmpty());
+        }
     }
 
     private static Map<String, Object> appointment(String serviceId) {
@@ -406,7 +495,7 @@ class ClinicAppointmentTest {
     }
 
     private static ClinicApi api(AppointmentJdbcTemplate database) throws Exception {
-        return new ClinicApi(database, new BCryptPasswordEncoder(), new ObjectMapper().findAndRegisterModules(), null,
+        return new ClinicApi(database, new BCryptPasswordEncoder(), JsonMapper.builder().findAndAddModules().build(), null,
             new HttpSessionSecurityContextRepository());
     }
 
@@ -419,17 +508,18 @@ class ClinicAppointmentTest {
     }
 
     private static class AppointmentJdbcTemplate extends JdbcTemplate {
-        private final Map<String, Object> user = user("STAFF");
-        private final List<Map<String, Object>> permissionRows = new ArrayList<>();
-        private List<Map<String, Object>> patientAccounts = List.of();
+        private final Map<String, @Nullable Object> user = user("STAFF");
+        private final List<Map<String, @Nullable Object>> permissionRows = new ArrayList<>();
+        private List<Map<String, @Nullable Object>> patientAccounts = List.of();
         private final Map<String, Integer> patientDependencyCounts = new LinkedHashMap<>();
-        private List<Map<String, Object>> appointmentRows = List.of();
-        private Map<String, Object> existingAppointment;
+        private List<Map<String, @Nullable Object>> appointmentRows = List.of();
+        private Map<String, @Nullable Object> existingAppointment;
         private String serviceName = "Physical Therapy";
-        private String scoliosisServiceName = "Scoliosis Therapy";
+        private final String scoliosisServiceName = "Scoliosis Therapy";
         private int duplicateAppointmentServiceCount = 1;
         private int duplicateServiceNameCount;
         private int patientExistsCount = 1;
+        private boolean patientArchived;
         private int appointmentConflictCount;
         private int preparedInsertCount;
         private String preparedSql;
@@ -445,8 +535,8 @@ class ClinicAppointmentTest {
             }
         }
 
-        private static Map<String, Object> user(String role) {
-            var user = new LinkedHashMap<String, Object>();
+        private static Map<String, @Nullable Object> user(String role) {
+            var user = new LinkedHashMap<String, @Nullable Object>();
             user.put("id", 7L);
             user.put("username", "test_staff");
             user.put("name", "Test Staff");
@@ -457,13 +547,26 @@ class ClinicAppointmentTest {
         }
 
         @Override
-        public List<Map<String, Object>> queryForList(String sql, Object... args) {
+        @NonNull
+        public List<Map<String, @Nullable Object>> queryForList(@NonNull String sql, @Nullable Object @Nullable ... args) {
+            return Objects.requireNonNull(rowsFor(sql, args));
+        }
+
+        private List<Map<String, @Nullable Object>> rowsFor(String sql, @Nullable Object @Nullable ... args) {
             if (ACTOR_QUERY.equals(sql)) return List.of(user);
             if ("SELECT module, access_level FROM staff_permissions".equals(sql)) return permissionRows;
-            if ("SELECT * FROM \"patients\" WHERE id=? FOR UPDATE".equals(sql)) {
-                return List.of(Map.of("id", 3L, "name", "Test Patient"));
+            if (sql.startsWith("SELECT pg_advisory_xact_lock(")) return List.of();
+            if ("SELECT * FROM \"patients\" WHERE id=? FOR UPDATE".equals(sql)
+                || "SELECT * FROM \"patients\" WHERE id=?".equals(sql)) {
+                return patientArchived
+                    ? List.of(Map.of("id", 3L, "name", "Test Patient", "archived_at", "2026-11-28T00:00:00Z"))
+                    : List.of(Map.of("id", 3L, "name", "Test Patient"));
             }
-            if ("SELECT id,role FROM users WHERE patient_id=?".equals(sql)) return patientAccounts;
+            if ("SELECT id FROM patients WHERE id=? AND archived_at IS NULL FOR KEY SHARE".equals(sql)) {
+                return patientExistsCount > 0 && !patientArchived ? List.of(Map.of("id", 3L)) : List.of();
+            }
+            if ("SELECT id,role FROM users WHERE patient_id=? FOR UPDATE".equals(sql)
+                || "SELECT id,role FROM users WHERE patient_id=?".equals(sql)) return patientAccounts;
             if ("SELECT * FROM \"appointments\" WHERE id=? FOR UPDATE".equals(sql)) {
                 return existingAppointment == null ? List.of() : List.of(existingAppointment);
             }
@@ -472,7 +575,7 @@ class ClinicAppointmentTest {
                 return appointmentRows;
             }
             if (SERVICE_QUERY.equals(sql)) {
-                long requestedId = Long.parseLong(String.valueOf(args[0]));
+                long requestedId = Long.parseLong(String.valueOf(Objects.requireNonNull(args)[0]));
                 if (requestedId == 42L) return List.of(Map.of("id", 42L, "name", serviceName));
                 if (requestedId == 43L) return List.of(Map.of("id", 43L, "name", scoliosisServiceName));
                 return List.of();
@@ -481,21 +584,19 @@ class ClinicAppointmentTest {
         }
 
         @Override
-        public List<Map<String, Object>> queryForList(String sql) {
+        @NonNull
+        public List<Map<String, @Nullable Object>> queryForList(@NonNull String sql) {
             return queryForList(sql, new Object[0]);
         }
 
         @Override
-        public <T> T queryForObject(String sql, Class<T> requiredType, Object... args) {
+        @Nullable
+        public <T> T queryForObject(@NonNull String sql, @NonNull Class<T> requiredType, @Nullable Object @Nullable ... args) {
             int result;
-            if ("SELECT COUNT(*) FROM patients WHERE id=?".equals(sql)) {
-                result = patientExistsCount;
-            } else if (sql.startsWith("SELECT COUNT(*) FROM services WHERE LOWER(BTRIM(name))=LOWER(BTRIM(?))")) {
+            if (sql.startsWith("SELECT COUNT(*) FROM services WHERE LOWER(BTRIM(name))=LOWER(BTRIM(?))")) {
                 result = sql.contains("AND id<>?") ? duplicateServiceNameCount : duplicateAppointmentServiceCount;
             } else if (sql.startsWith("SELECT COUNT(*) FROM appointments WHERE visit_date=?")) {
                 result = appointmentConflictCount;
-            } else if (sql.startsWith("SELECT COUNT(*) FROM payments p JOIN bills b")) {
-                result = patientDependencyCounts.getOrDefault("payments", 0);
             } else if (sql.startsWith("SELECT COUNT(*) FROM ")) {
                 String table = sql.substring("SELECT COUNT(*) FROM ".length(), sql.indexOf(" WHERE"));
                 result = patientDependencyCounts.getOrDefault(table, 0);
@@ -506,18 +607,19 @@ class ClinicAppointmentTest {
         }
 
         @Override
-        public <T> T queryForObject(String sql, Class<T> requiredType) {
+        @Nullable
+        public <T> T queryForObject(@NonNull String sql, @NonNull Class<T> requiredType) {
             throw new AssertionError("Unexpected test query: " + sql);
         }
 
         @Override
-        public int update(String sql, Object... args) {
-            updateCalls.add(new UpdateCall(sql, args));
+        public int update(@NonNull String sql, @Nullable Object @Nullable ... args) {
+            updateCalls.add(new UpdateCall(sql, args == null ? new Object[0] : args));
             return 1;
         }
 
         @Override
-        public int update(PreparedStatementCreator creator, KeyHolder keyHolder) {
+        public int update(@NonNull PreparedStatementCreator creator, @NonNull KeyHolder keyHolder) {
             preparedInsertCount++;
             try {
                 PreparedStatement statement = (PreparedStatement) Proxy.newProxyInstance(
@@ -537,7 +639,7 @@ class ClinicAppointmentTest {
                         }
                         return defaultValue(method.getReturnType());
                     });
-                creator.createPreparedStatement(connection);
+                creator.createPreparedStatement(Objects.requireNonNull(connection));
                 keyHolder.getKeyList().add(Map.of("id", 101L));
                 return 1;
             } catch (java.sql.SQLException e) {
@@ -558,6 +660,6 @@ class ClinicAppointmentTest {
             return null;
         }
 
-        private record UpdateCall(String sql, Object[] arguments) {}
+        private record UpdateCall(String sql, @Nullable Object[] arguments) {}
     }
 }
