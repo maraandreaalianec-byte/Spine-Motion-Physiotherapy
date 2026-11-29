@@ -7,27 +7,12 @@ import {
 } from '../services/paymentForm';
 import { Modal, useData } from './Common';
 import SearchablePicker from './SearchablePicker';
+import { FinanceDetails as Details, FinanceField as PaymentField } from './FinanceFields';
+import { billChargeRows } from '../services/billForm';
 
 const billsPath = '/records/payments/bills';
 const methods = modules.payments.fields.find(field => field.key === 'method').ref.split(',');
 const getBill = (billId, options) => api(billsPath + '/' + encodeURIComponent(billId), options);
-
-function Details({ values }) {
-    return <dl className="payment-details">
-        {values.map(([label, value]) => <div key={label}>
-            <dt>{label}</dt><dd>{value}</dd>
-        </div>)}
-    </dl>;
-}
-
-function PaymentField({ id, label, error, children, helper, wide }) {
-    return <div className={wide ? 'field wide' : 'field'}>
-        <label htmlFor={id}>{label}</label>
-        {children}
-        {helper && <small className="muted" id={id + '-help'}>{helper}</small>}
-        {error && <small className="error" id={id + '-error'}>{error}</small>}
-    </div>;
-}
 
 export default function RecordPayment({ close, onSaved }) {
     const [draft, setDraft] = useState(() => ({ bill_id: '', amount: '', payment_date: today(), method: '', reference_no: '' }));
@@ -209,7 +194,7 @@ export default function RecordPayment({ close, onSaved }) {
     </Modal>;
 
     const details = selected ? [
-        ['Total Bill Amount', paymentPeso(paymentCents(selected.amount))],
+        ['Total Bill After Discount', paymentPeso(paymentCents(selected.amount))],
         ['Previously Paid', paymentPeso(paymentCents(selected.paid))],
         ['Outstanding Balance', paymentPeso(balance)],
     ] : [];
@@ -227,7 +212,7 @@ export default function RecordPayment({ close, onSaved }) {
                 {billLoading && <p className="muted" role="status">Loading selected bill…</p>}
                 {selected && <Details values={[
                     ['Patient Name', selected.patient_name || '—'], ['Bill ID', '#' + selected.id],
-                    ['Billing Date', formatPaymentDate(selected.bill_date)], ...details,
+                    ['Billing Date', formatPaymentDate(selected.bill_date)], ...billChargeRows(selected), ...details.slice(1),
                 ]}/>}
             </section>
             <section className="payment-section" aria-labelledby="payment-fields-heading">

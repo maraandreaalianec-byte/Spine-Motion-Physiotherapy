@@ -400,6 +400,19 @@
                 "required": false
             },
             {
+                "key": "discount_type",
+                "label": "Discount type",
+                "type": "select",
+                "ref": "PhilHealth,Senior Citizen,Others",
+                "required": false
+            },
+            {
+                "key": "discount_source",
+                "label": "Discount source / description",
+                "type": "text",
+                "required": false
+            },
+            {
                 "key": "due_date",
                 "label": "Due date",
                 "type": "date",

@@ -528,6 +528,10 @@ public class ClinicApi {
             """;
         case "bills" -> """
             SELECT b.*, person.name AS patient_name, ledger.paid,
+                   COALESCE(b.service_name_snapshot, service.name) AS service_name,
+                   COALESCE(b.service_rate, b.amount + COALESCE(b.discount, 0)) AS service_subtotal,
+                   to_char(visit.visit_date,'YYYY-MM-DD') AS visit_date,
+                   CAST(visit.visit_time AS text) AS visit_time,
                    CASE WHEN b.amount >= 0 THEN GREATEST(b.amount - ledger.paid, 0) END AS balance,
                    CASE WHEN b.amount >= 0 AND b.amount <= ledger.paid THEN 'Paid'
                         WHEN ledger.paid > 0 THEN 'Partially paid' ELSE 'Unpaid' END AS payment_status,
@@ -535,6 +539,8 @@ public class ClinicApi {
                         WHEN b.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date THEN 'Overdue'
                         WHEN ledger.paid > 0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
             FROM bills b LEFT JOIN patients person ON person.id=b.patient_id
+            LEFT JOIN appointments visit ON visit.id=b.appointment_id
+            LEFT JOIN services service ON service.id=COALESCE(b.service_id, visit.service_id)
             CROSS JOIN LATERAL (
                 SELECT COALESCE(SUM(pay.amount),0) AS paid FROM payments pay WHERE pay.bill_id=b.id
             ) ledger
@@ -586,12 +592,16 @@ public class ClinicApi {
             var query = select(t) + (patient(a) ? " WHERE b.patient_id=?" : "")
                 + (t.equals("bills") ? " ORDER BY b.id DESC" : " ORDER BY pay.id DESC");
             return (patient(a) ? db.queryForList(query, a.get("patient_id")) : db.queryForList(query))
-                .stream().map(this::financeDates).toList();
+                .stream().map(row -> {
+                    var result = financeDates(row);
+                    if (patient(a)) result.remove("discount_source");
+                    return result;
+                }).toList();
         }
         if (t.equals("income") && (owner(a) || Set.of("view", "edit").contains(
                 Objects.toString(((Map<?, ?>) a.get("permissions")).get("services"), "none")))) {
             return db.queryForList("""
-                SELECT i.*, s.name AS service_name FROM income i
+                SELECT i.*, COALESCE(b.service_name_snapshot, s.name) AS service_name FROM income i
                 LEFT JOIN payments p ON p.id=i.payment_id
                 LEFT JOIN bills b ON b.id=p.bill_id
                 LEFT JOIN appointments a ON a.id=b.appointment_id
@@ -1436,6 +1446,133 @@ public class ClinicApi {
         return Map.of("ok", true);
     }
 
+    private static final String BILL_APPOINTMENTS = """
+        SELECT a.id,a.patient_id,p.name AS patient_name,a.service_id,s.name AS service_name,s.rate AS service_rate,
+               to_char(a.visit_date,'YYYY-MM-DD') AS visit_date,CAST(a.visit_time AS text) AS visit_time
+        FROM appointments a JOIN patients p ON p.id=a.patient_id JOIN services s ON s.id=a.service_id
+        WHERE a.status='Completed' AND s.rate>=0
+          AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.appointment_id=a.id)
+        """;
+
+    @GetMapping("/records/bills/appointments")
+    public List<Map<String, Object>> billAppointments(HttpServletRequest request) {
+        var a = actor(request);
+        access("bills", a, true);
+        access("appointments", a, false);
+        return db.queryForList(BILL_APPOINTMENTS + " ORDER BY a.visit_date DESC,a.visit_time DESC,a.id DESC");
+    }
+
+    @GetMapping("/records/bills/appointments/{appointmentId}")
+    public Map<String, Object> billAppointment(@PathVariable long appointmentId, HttpServletRequest request) {
+        var a = actor(request);
+        access("bills", a, true);
+        access("appointments", a, false);
+        var choices = db.queryForList(BILL_APPOINTMENTS + " AND a.id=?", appointmentId);
+        if (choices.isEmpty()) throw unavailableBillAppointment();
+        return choices.get(0);
+    }
+
+    private FinanceValidation unavailableBillAppointment() {
+        return new FinanceValidation(HttpStatus.CONFLICT, "appointment_id",
+            "Select an unbilled completed appointment with a valid service rate.");
+    }
+
+    private LocalDate billDate(Map<String, Object> body, String field, String label) {
+        String value = Objects.toString(body.get(field), "");
+        try {
+            if (value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
+                LocalDate date = LocalDate.parse(value);
+                if (date.getYear() > 0) return date;
+            }
+        } catch (java.time.format.DateTimeParseException ignored) {
+            // Invalid calendar dates use the same field-level message.
+        }
+        throw new FinanceValidation(HttpStatus.BAD_REQUEST, field, "Please select a valid " + label + ".");
+    }
+
+    private Map<String, Object> recordBill(Map<String, Object> a, Map<String, Object> body) {
+        access("appointments", a, false);
+        Object selected = body.get("appointment_id");
+        if (selected == null || selected.toString().isBlank()) {
+            throw new FinanceValidation(HttpStatus.BAD_REQUEST, "appointment_id", "Please select a completed appointment.");
+        }
+        long appointmentId = id(selected);
+        LocalDate date = billDate(body, "bill_date", "bill date");
+        LocalDate due = billDate(body, "due_date", "due date");
+        if (due.isBefore(date)) {
+            throw new FinanceValidation(HttpStatus.BAD_REQUEST, "due_date", "Due date cannot be earlier than the bill date.");
+        }
+        String input = Objects.toString(body.get("discount"), "").strip();
+        BigDecimal discount = BigDecimal.ZERO;
+        if (!input.isEmpty()) {
+            if (!input.matches("-?[0-9]{1,12}(\\.[0-9]{1,2})?")) {
+                throw new FinanceValidation(HttpStatus.BAD_REQUEST, "discount", "Enter a valid discount with up to two decimal places.");
+            }
+            discount = new BigDecimal(input);
+            if (discount.signum() < 0) {
+                throw new FinanceValidation(HttpStatus.BAD_REQUEST, "discount", "Discount cannot be negative.");
+            }
+        }
+        String type = null;
+        String source = null;
+        if (discount.signum() > 0) {
+            type = Objects.toString(body.get("discount_type"), "");
+            if (!Set.of("PhilHealth", "Senior Citizen", "Others").contains(type)) {
+                throw new FinanceValidation(HttpStatus.BAD_REQUEST, "discount_type", "Please select a discount type.");
+            }
+            if ("Others".equals(type)) {
+                if (!(body.get("discount_source") instanceof String text) || text.isBlank()) {
+                    throw new FinanceValidation(HttpStatus.BAD_REQUEST, "discount_source", "Please enter a discount source or description.");
+                }
+                source = text.strip();
+                if (source.length() > 255 || source.matches("(?s).*[\\p{Cc}\\p{Cf}].*")) {
+                    throw new FinanceValidation(HttpStatus.BAD_REQUEST, "discount_source", "Enter a valid discount source of up to 255 characters.");
+                }
+            }
+        }
+
+        var visits = db.queryForList("SELECT patient_id,service_id,status FROM appointments WHERE id=? FOR UPDATE", appointmentId);
+        if (visits.isEmpty() || !"Completed".equals(visits.get(0).get("status"))) throw unavailableBillAppointment();
+        if (counted("SELECT COUNT(*) FROM bills WHERE appointment_id=?", appointmentId) != 0) {
+            throw new FinanceValidation(HttpStatus.CONFLICT, "appointment_id", "This appointment already has a bill.");
+        }
+        var visit = visits.get(0);
+        Object patientId = visit.get("patient_id");
+        Object serviceId = visit.get("service_id");
+        if (body.get("patient_id") != null && !Objects.toString(body.get("patient_id")).isBlank()
+            && id(body.get("patient_id")) != id(patientId)) {
+            throw new FinanceValidation(HttpStatus.BAD_REQUEST, "appointment_id", "This appointment belongs to a different patient.");
+        }
+        // Hold the current service row while issuing the bill so rate edits cannot race the snapshot.
+        var services = db.queryForList("SELECT name,rate FROM services WHERE id=? AND rate>=0 FOR SHARE", serviceId);
+        if (services.isEmpty()) throw unavailableBillAppointment();
+        var service = services.get(0);
+        var rate = dec(service.get("rate"));
+        if ((body.get("expected_service_id") != null && id(body.get("expected_service_id")) != id(serviceId))
+            || (body.get("expected_service_rate") != null && rate.compareTo(dec(body.get("expected_service_rate"))) != 0)) {
+            throw new FinanceValidation(HttpStatus.CONFLICT, "service_rate",
+                "The service or rate changed. Review the updated bill total before confirming.");
+        }
+        if (discount.compareTo(rate) > 0) {
+            throw new FinanceValidation(HttpStatus.BAD_REQUEST, "discount", "Discount cannot exceed the service subtotal.");
+        }
+        var values = new LinkedHashMap<String, Object>();
+        values.put("appointment_id", appointmentId);
+        values.put("patient_id", patientId);
+        values.put("service_id", serviceId);
+        values.put("service_name_snapshot", service.get("name"));
+        values.put("service_rate", rate);
+        values.put("bill_date", date);
+        values.put("due_date", due);
+        values.put("discount", discount);
+        values.put("discount_type", type);
+        values.put("discount_source", source);
+        values.put("amount", rate.subtract(discount));
+        long billId = insert("bills", values);
+        log(a, "CREATE", "bills", billId, null, safe(values));
+        return Map.of("id", billId);
+    }
+
     @GetMapping("/records/payments/bills")
     public List<Map<String, Object>> paymentBills(HttpServletRequest request) {
         var a = actor(request);
@@ -1453,17 +1590,17 @@ public class ClinicApi {
         return financeDates(row(select("bills") + " WHERE b.id=?", billId));
     }
 
-    private static class PaymentValidation extends ResponseStatusException {
+    private static class FinanceValidation extends ResponseStatusException {
         private final String field;
 
-        PaymentValidation(HttpStatus status, String field, String message) {
+        FinanceValidation(HttpStatus status, String field, String message) {
             super(status, message);
             this.field = field;
         }
     }
 
-    private PaymentValidation paymentError(String field, String message) {
-        return new PaymentValidation(HttpStatus.BAD_REQUEST, field, message);
+    private FinanceValidation paymentError(String field, String message) {
+        return new FinanceValidation(HttpStatus.BAD_REQUEST, field, message);
     }
 
     private BigDecimal paymentAmount(Object raw) {
@@ -1523,7 +1660,7 @@ public class ClinicApi {
             SELECT id FROM payments WHERE reference_no IS NOT NULL
               AND lower(method)=lower(?) AND lower(btrim(reference_no))=lower(?) LIMIT 1
             """, method, reference).isEmpty()) {
-            throw new PaymentValidation(HttpStatus.CONFLICT, "reference_no",
+            throw new FinanceValidation(HttpStatus.CONFLICT, "reference_no",
                 "This transaction reference has already been recorded.");
         }
     }
@@ -1576,7 +1713,7 @@ public class ClinicApi {
                 "Payment cannot exceed the outstanding balance of \u20B1%,.2f.", balance));
         }
         if (body.get("expected_balance") != null && balance.compareTo(dec(body.get("expected_balance"))) != 0) {
-            throw new PaymentValidation(HttpStatus.CONFLICT, "amount",
+            throw new FinanceValidation(HttpStatus.CONFLICT, "amount",
                 "The outstanding balance changed. Review the updated balance before confirming this payment.");
         }
         if (REQUIRED_PAYMENT_REFERENCES.containsKey(method)) rejectDuplicatePaymentReference(method, reference);
@@ -1631,6 +1768,7 @@ public class ClinicApi {
         var a = actor(r);
         access(t, a, true);
         if (t.equals("payments")) return recordPayment(a, b);
+        if (t.equals("bills")) return recordBill(a, b);
         if (t.equals("notes")) {
             if (b.get("program_id") != null) access("programs", a, false);
             long noteId = treatmentNotes.save(null, b, a, false);
@@ -1665,8 +1803,7 @@ public class ClinicApi {
             return Map.of("id", patientId, "credentials", credentials);
         }
         if (t.equals("messages") && v.get("patient_id") == null) throw bad("Select a patient conversation.");
-        // Billing follows the existing appointment link, including when that patient is archived.
-        if (v.get("patient_id") != null && !t.equals("bills") && (!t.equals("users") || "PATIENT".equals(v.get("role")))) {
+        if (v.get("patient_id") != null && (!t.equals("users") || "PATIENT".equals(v.get("role")))) {
             requireActivePatient(v.get("patient_id"));
         }
         if (t.equals("appointments")) {
@@ -1691,15 +1828,6 @@ public class ClinicApi {
             if ("PATIENT".equals(v.get("role")) && v.get("patient_id") == null) throw bad("Link the patient account");
             if (!"PATIENT".equals(v.get("role"))) v.put("patient_id", null);
             v.putIfAbsent("active", true);
-        }
-        if (t.equals("bills")) {
-            var ap = row("SELECT a.*,s.rate FROM appointments a JOIN services s ON s.id=a.service_id WHERE a.id=? FOR UPDATE", v.get("appointment_id"));
-            if (!"Completed".equals(ap.get("status"))) throw bad("Only completed appointments can be billed");
-            var discount = dec(v.get("discount") == null ? 0 : v.get("discount"));
-            var amount = dec(ap.get("rate")).subtract(discount);
-            if (amount.signum() < 0) throw bad("Discount exceeds service rate");
-            v.put("patient_id", ap.get("patient_id"));
-            v.put("amount", amount);
         }
         if (Set.of("income", "expenses", "recurring").contains(t) && dec(v.get("amount")).signum() <= 0) throw bad("Amount must be positive");
         if (t.equals("reminders") && dec(v.get("minutes_before")).signum() <= 0) throw bad("Reminder timing must be positive");
@@ -1975,7 +2103,7 @@ public class ClinicApi {
         @ExceptionHandler(ResponseStatusException.class)
         public ResponseEntity<?> status(ResponseStatusException e) {
             var message = Objects.toString(e.getReason(), "Request failed");
-            if (e instanceof PaymentValidation validation) {
+            if (e instanceof FinanceValidation validation) {
                 return ResponseEntity.status(e.getStatusCode()).body(Map.of("message", message, "field", validation.field));
             }
             return ResponseEntity.status(e.getStatusCode()).body(Map.of("message", message));

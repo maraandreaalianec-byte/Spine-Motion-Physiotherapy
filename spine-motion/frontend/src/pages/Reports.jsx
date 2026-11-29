@@ -3,6 +3,8 @@ import { Heading, Stat, useData } from '../components/Common';
 import { money, today } from '../services/api';
 import { downloadWorkbook } from '../services/export';
 import { canView } from '../services/permissions';
+import { billingTotals } from '../services/billForm';
+import { paymentPeso } from '../services/paymentForm';
 import { groupAmounts, incomeRows } from '../services/financialReport';
 export default function Reports({ user }) {
     const { data, error, loading } = useData(['/records/income', '/records/expenses', '/records/bills', '/records/categories']);
@@ -10,22 +12,29 @@ export default function Reports({ user }) {
     const [incomeGroup, setIncomeGroup] = useState('entries');
     const invalidRange = !start || !end || start > end;
     const get = k => data['/records/' + k] || [], range = (r, k) => r[k] >= start && r[k] <= end;
-    const income = get('income').filter(r => range(r, 'transaction_date')), expenses = get('expenses').filter(r => range(r, 'transaction_date')), bills = get('bills').filter(r => Number(r.balance) > 0 && range(r, 'bill_date'));
+    const income = get('income').filter(r => range(r, 'transaction_date')), expenses = get('expenses').filter(r => range(r, 'transaction_date')), bills = get('bills').filter(r => range(r, 'bill_date'));
     const sum = (r, k = 'amount') => r.reduce((s, x) => s + Number(x[k] || 0), 0);
     const categories = new Map(get('categories').map(row => [String(row.id), row.name]));
     const grouped = groupAmounts(expenses, row => categories.get(String(row.category_id)) || 'Other');
-    const rows = type === 'net' ? [['Income', sum(income)], ['Expenses', sum(expenses)], ['Net income', sum(income) - sum(expenses)]] : type === 'income' ? incomeRows(income, incomeGroup) : type === 'expenses' ? grouped : bills.map(r => ['Bill #' + r.id, Number(r.balance)]);
+    const totals = billingTotals(bills);
+    const billingRows = [
+        ['Gross service charges', totals.gross], ['Approved discounts', totals.discount],
+        ['Net billed amount', totals.net], ['Outstanding balance', totals.outstanding],
+    ];
+    const rows = type === 'billing' ? billingRows.map(([label, cents]) => [label, Number(cents) / 100])
+        : type === 'net' ? [['Income', sum(income)], ['Expenses', sum(expenses)], ['Net income', sum(income) - sum(expenses)]] : type === 'income' ? incomeRows(income, incomeGroup) : type === 'expenses' ? grouped : bills.filter(r => Number(r.balance) > 0).map(r => ['Bill #' + r.id, Number(r.balance)]);
     return <>
         <Heading title="Financial reports" description="Calculated from stored income, expense and billing records."/>
         <section className="card">
             <div className="toolbar">
                 <label>From<input type="date" value={start} onChange={e => setStart(e.target.value)}/></label>
                 <label>To<input type="date" value={end} onChange={e => setEnd(e.target.value)}/></label>
-                <label>Report<select value={type} onChange={e => setType(e.target.value)}>
+                <label>Report<select aria-label="Report" value={type} onChange={e => setType(e.target.value)}>
                     <option value="net">Income vs expense</option>
                     <option value="income">Income</option>
                     <option value="expenses">Expenses by category</option>
                     <option value="unpaid">Outstanding bills</option>
+                    <option value="billing">Billing summary</option>
                 </select></label>
                 {type === 'income' && <label>Group by<select value={incomeGroup} onChange={e => setIncomeGroup(e.target.value)}>
                     <option value="entries">Entries</option>
@@ -66,7 +75,7 @@ export default function Reports({ user }) {
                         </thead>
                         <tbody>{rows.map(([k, v], i) => <tr key={i}>
                             <td>{k}</td>
-                            <td>{money(v)}</td>
+                            <td>{type === 'billing' ? paymentPeso(billingRows[i][1]) : money(v)}</td>
                         </tr>)}</tbody>
                     </table>
                     {!rows.length && <p className="empty">No records in this period.</p>}

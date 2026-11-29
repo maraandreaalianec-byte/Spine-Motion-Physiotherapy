@@ -11,7 +11,7 @@ const configuredServices = [
 ];
 const request = appointmentPayload({
     patient_id: '4',
-    service_id: 'Scoliosis Therapy',
+    service_id: '22',
     visit_date: '2026-11-28',
 }, configuredServices);
 assert.equal(request.service_id, '22');
@@ -19,30 +19,27 @@ assert.equal(request.patient_id, '4');
 
 const physicalTherapyRequest = appointmentPayload({
     patient_id: '4',
-    service_id: 'Physical Therapy',
+    service_id: '21',
 }, configuredServices);
 assert.equal(physicalTherapyRequest.service_id, '21');
 assert.equal(physicalTherapyRequest.patient_id, '4');
-assert.equal(appointmentPayload({ service_id: 'Schroth Therapy' }, [
+assert.equal(appointmentPayload({ service_id: '23' }, [
     ...configuredServices, { id: 23, name: 'Schroth Therapy' },
 ]).service_id, '23');
-assert.deepEqual(appointmentPayload({ service_id: 'Legacy service', visit_date: '2026-11-28', visit_time: '17:30', meeting_link: '' }, [],
+assert.deepEqual(appointmentPayload({ service_id: '99', visit_date: '2026-11-28', visit_time: '17:30', meeting_link: '' }, [],
     { service_id: 99, service_name: 'Legacy service', visit_date: '2026-11-28T00:00:00+08:00', visit_time: '17:30:00',
         meeting_link: 'https://meet.example.com/old' }), { meeting_link: '' });
-assert.equal(appointmentPayload({ service_id: 'Physical Therapy' }, configuredServices,
+assert.equal(appointmentPayload({ service_id: '21' }, configuredServices,
     { service_id: 99, service_name: 'Legacy service' }).service_id, '21');
 
 assert.throws(
-    () => resolveAppointmentServiceId('Physical Therapy', configuredServices.slice(1)),
-    /add.*Services and rates/i,
+    () => resolveAppointmentServiceId('21', configuredServices.slice(1)),
+    /configured in Services and rates/i,
 );
-assert.throws(
-    () => resolveAppointmentServiceId('Physical Therapy', [
-        ...configuredServices,
-        { id: 23, name: 'physical therapy ' },
-    ]),
-    /Duplicate/i,
-);
+assert.equal(resolveAppointmentServiceId('23', [
+    ...configuredServices,
+    { id: 23, name: 'physical therapy ' },
+]), '23');
 assert.throws(
     () => appointmentPayload({ service_id: '' }, configuredServices),
     /Select a service/,
@@ -55,6 +52,7 @@ assert.equal(moduleDefinitions.appointments.fields.find(field => field.key === '
 
 const recordsSource = await readFile(new URL('../frontend/src/pages/Records.jsx', import.meta.url), 'utf8');
 assert.match(recordsSource, /<option value="">Select a service<\/option>/);
+assert.match(recordsSource, /serviceOptions\.map\(service => <option key=\{service\.id\} value=\{String\(service\.id\)\}/);
 assert.match(recordsSource, /id={f\.key} required={f\.required}/);
 assert.match(recordsSource, /v = appointmentPayload\(v, refs\.services \|\| \[\], current\)/);
 assert.match(recordsSource, /!canView\(user, 'services'\)/);
