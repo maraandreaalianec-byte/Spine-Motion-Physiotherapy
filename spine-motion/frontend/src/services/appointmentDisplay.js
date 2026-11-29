@@ -11,21 +11,54 @@ function dateParts(value) {
     return { year: match[1], month: match[2], day: match[3] };
 }
 
+export function appointmentDateValue(value) {
+    const parts = dateParts(value);
+    return parts ? `${parts.year}-${parts.month}-${parts.day}` : '';
+}
+
 export function formatAppointmentDate(value) {
     const parts = dateParts(value);
     return parts ? `${parts.month}/${parts.day}/${parts.year}` : '—';
 }
 
+export function appointmentTimeValue(value) {
+    const match = String(value ?? '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/);
+    if (!match) return '';
+    const [, hour, minute, second = '00', fraction = ''] = match;
+    if (Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59) return '';
+    const minutes = `${hour.padStart(2, '0')}:${minute}`;
+    const remainder = fraction.replace(/0+$/, '');
+    if (second === '00' && !remainder) return minutes;
+    return `${minutes}:${second}${remainder ? '.' + remainder : ''}`;
+}
+
 export function formatAppointmentTime(value) {
-    const match = String(value ?? '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/);
+    const match = appointmentTimeValue(value).match(/^(\d{2}):(\d{2})/);
     if (!match) return '—';
 
     const hour = Number(match[1]);
-    const minute = Number(match[2]);
-    const second = Number(match[3] || 0);
-    if (hour > 23 || minute > 59 || second > 59) return '—';
-
     const displayHour = hour % 12 || 12;
     return `${displayHour}:${match[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+export function formatAppointmentInstant(value) {
+    if (!value) return '—';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '—';
+    return new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: 'numeric', minute: '2-digit', hour12: true,
+    }).format(date);
+}
+
+export function safeMeetingLink(value) {
+    const text = String(value ?? '').trim();
+    if (!/^https:\/\/[^/\s\\]/i.test(text) || /[\s\\\u0000-\u001f\u007f]/.test(text)) return '';
+    try {
+        const url = new URL(text);
+        return url.hostname && !url.username && !url.password ? text : '';
+    } catch {
+        return '';
+    }
 }
 

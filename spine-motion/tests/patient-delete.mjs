@@ -20,7 +20,7 @@ assert.match(recordsSource, /deleteStep !== 2 \|\| deleteInFlight\.current\) ret
 assert.match(recordsSource, /await api\(module === 'patients' \? `\$\{path\}\?patientAction=\$\{patientAction\}` : path, \{ method: 'DELETE' \}\)/);
 assert.match(recordsSource, /result\?\.archived\s*\? 'Patient archived\. Protected history was retained\.'\s*:\s*'Patient record permanently deleted\.'/);
 assert.match(recordsSource, /setDeleteSuccess\(module === 'patients' \? patientSuccess : 'Appointment deleted successfully\.'\);\s*refresh\(\)/);
-assert.match(recordsSource, /filterPatients\(\(refs\.patients \|\| \[\]\)\.filter\(row => !row\.archived_at\)/);
+assert.match(recordsSource, /patients = options\.filter\(row => !row\.archived_at/);
 assert.match(recordsSource, /options\.filter\(row => !row\.archived_at \|\| String\(row\.id\) === String\(originalPatientId\)\)/);
 
 const requests = [];
@@ -90,8 +90,9 @@ assert.equal(ui.err, 'Patient history changed.');
 assert.equal(refreshCount, 2);
 
 const messagesSource = await readFile(new URL('../frontend/src/pages/Messages.jsx', import.meta.url), 'utf8');
-assert.match(messagesSource, /\/records\/patients\/archived-references/);
-assert.match(messagesSource, /This archived conversation is read-only\./);
+assert.match(messagesSource, /\/messages\/workspace/);
+assert.doesNotMatch(messagesSource, /\/records\/patients\/archived-references/);
+assert.match(messagesSource, /No active patients available\./);
 
 const adminSource = await readFile(new URL('../frontend/src/pages/Admin.jsx', import.meta.url), 'utf8');
 assert.match(adminSource, /Staff with View only or View &amp; edit access to Patient records or Appointments can delete/);

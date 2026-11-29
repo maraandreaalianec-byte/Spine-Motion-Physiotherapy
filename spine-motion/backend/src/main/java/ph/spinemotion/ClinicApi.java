@@ -22,6 +22,9 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
@@ -37,12 +40,17 @@ import java.sql.PreparedStatement;
 public class ClinicApi {
     private static final ZoneId CLINIC_TIME_ZONE = ZoneId.of("Asia/Manila");
     private static final String PATIENT_DELETE_PERMISSION = "patient_delete";
+    private static final String TEMPORARY_PATIENT_PASSWORD = "123456";
+    private static final String ACTIVATION_USER = "activationUser";
+    private static final String ACTIVATION_DEADLINE = "activationDeadline";
+    private static final SecureRandom ACTIVATION_RANDOM = new SecureRandom();
     private final JdbcTemplate db;
     private final PasswordEncoder enc;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
     private final HttpSessionSecurityContextRepository sessions;
     private final Map<String, Map<String, Object>> modules;
+    private final TreatmentNotes treatmentNotes;
 
     public ClinicApi(JdbcTemplate db, PasswordEncoder enc, ObjectMapper json, TransactionTemplate tx, HttpSessionSecurityContextRepository sessions) throws Exception {
         this.db = db;
@@ -50,6 +58,7 @@ public class ClinicApi {
         this.json = json;
         this.tx = tx;
         this.sessions = sessions;
+        this.treatmentNotes = new TreatmentNotes(db);
         try (var in = new ClassPathResource("modules.json").getInputStream();) {
             modules = json.readValue(in, new TypeReference<>(){
             });
@@ -99,7 +108,7 @@ public class ClinicApi {
     private Map<String, Object> actor(HttpServletRequest req) {
         var s = req.getSession(false);
         if (s == null || s.getAttribute("uid") == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Please sign in");
-        var rows = db.queryForList("SELECT id,username,name,role,patient_id,active FROM users WHERE id=?", s.getAttribute("uid"));
+        var rows = db.queryForList("SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password", s.getAttribute("uid"));
         if (rows.isEmpty() || !truth(rows.get(0).get("active"))) {
             s.invalidate();
             SecurityContextHolder.clearContext();
@@ -143,7 +152,7 @@ public class ClinicApi {
                 var tables = List.of("users", "patients", "services", "appointments", "notes",
                     "exercises", "programs", "messages", "bills", "payments", "income", "expenses",
                     "categories", "recurring", "reminders", "alerts", "audit_log", "staff_permissions",
-                    "expense_receipts", "appointment_reminder_deliveries");
+                    "expense_receipts", "appointment_reminder_deliveries", "note_amendments", "message_hides", "message_revisions");
                 schema = Boolean.TRUE.equals(db.queryForObject(
                     "SELECT current_schema() = 'spine_motion' AND to_regnamespace('spine_motion') IS NOT NULL",
                     Boolean.class));
@@ -172,7 +181,7 @@ public class ClinicApi {
         if (rawPassword == null || rawPassword.toString().getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, invalidMessage);
         }
-        var rows = db.queryForList("SELECT * FROM users WHERE username=?", username.trim());
+        var rows = db.queryForList("SELECT * FROM users WHERE lower(username)=lower(?)", username.trim());
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, invalidMessage);
         var u = rows.get(0);
         var lock = u.get("locked_until");
@@ -184,11 +193,15 @@ public class ClinicApi {
         }
         var passwordHash = u.get("password_hash");
         if (!truth(u.get("active")) || passwordHash == null || !enc.matches(String.valueOf(rawPassword), passwordHash.toString())) {
-            db.update("UPDATE users SET failed_attempts=failed_attempts+1, locked_until=CASE WHEN failed_attempts+1>=5 THEN CURRENT_TIMESTAMP + INTERVAL '15 minutes' ELSE locked_until END WHERE id=?", u.get("id"));
-            log(u, "LOGIN_FAILED", "users", id(u.get("id")), null, null);
+            failedAuthentication(u, "LOGIN_FAILED");
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, invalidMessage);
         }
         return u;
+    }
+
+    private void failedAuthentication(Map<String, Object> user, String action) {
+        db.update("UPDATE users SET failed_attempts=failed_attempts+1, locked_until=CASE WHEN failed_attempts+1>=5 THEN CURRENT_TIMESTAMP + INTERVAL '15 minutes' ELSE locked_until END WHERE id=?", user.get("id"));
+        log(user, action, "users", id(user.get("id")), null, null);
     }
 
     // Rotate the session on authentication and explicitly persist Spring Security's context.
@@ -229,6 +242,18 @@ public class ClinicApi {
             log(u, "LOGIN_PORTAL_MISMATCH", "users", id(u.get("id")), null, null);
             return ResponseEntity.status(403).body(Map.of("message", "This account belongs to a different portal. Change account type and try again."));
         }
+        if (truth(u.get("must_change_password"))) {
+            if (!patientAccount || u.get("patient_id") == null) throw denied();
+            var previous = req.getSession(false);
+            if (previous != null) previous.invalidate();
+            SecurityContextHolder.clearContext();
+            var activation = req.getSession(true);
+            activation.setAttribute(ACTIVATION_USER, u.get("id"));
+            activation.setAttribute(ACTIVATION_DEADLINE, Instant.now().plus(Duration.ofMinutes(15)));
+            activation.setMaxInactiveInterval(15 * 60);
+            log(u, "START_ACTIVATION", "users", id(u.get("id")), null, null);
+            return ResponseEntity.ok(activationPrompt(u));
+        }
         db.update("UPDATE users SET failed_attempts=0,locked_until=NULL WHERE id=?", u.get("id"));
         log(u, "LOGIN", "users", id(u.get("id")), null, null);
         return ResponseEntity.ok(startSession(req, response, u.get("id")));
@@ -244,7 +269,7 @@ public class ClinicApi {
         if (!(b.get("password") instanceof String password)) throw bad("Password is required");
         validatePassword(password);
         if (!password.equals(b.get("confirmPassword"))) throw bad("Passwords do not match");
-        if (counted("SELECT COUNT(*) FROM users WHERE username=?", username) > 0) {
+        if (counted("SELECT COUNT(*) FROM users WHERE lower(username)=lower(?)", username) > 0) {
             return ResponseEntity.status(409).body(Map.of("message", "Username is already taken"));
         }
 
@@ -285,6 +310,7 @@ public class ClinicApi {
         final var finalAuditActor = auditActor;
         Long uid = tx.execute(status -> {
             if (finalPatientData != null) {
+                lockPatientRegistration(finalPatientData);
                 long pid = insert("patients", finalPatientData);
                 user.put("patient_id", pid);
                 log(finalAuditActor, "REGISTER_PATIENT", "patients", pid, null, safe(finalPatientData));
@@ -295,6 +321,88 @@ public class ClinicApi {
             return newUid;
         });
         return ResponseEntity.ok(startSession(req, response, uid));
+    }
+
+    private boolean pendingPatientAccount(Map<String, Object> user) {
+        return "PATIENT".equals(user.get("role")) && truth(user.get("active"))
+            && truth(user.get("must_change_password")) && user.get("patient_id") != null;
+    }
+
+    private Map<String, Object> activationPrompt(Map<String, Object> user) {
+        return Map.of("activationRequired", true, "name", user.get("name"));
+    }
+
+    private @Nullable Object activationUser(HttpServletRequest request) {
+        var session = request.getSession(false);
+        if (session == null || !(session.getAttribute(ACTIVATION_DEADLINE) instanceof Instant deadline)
+            || !deadline.isAfter(Instant.now())) return null;
+        return session.getAttribute(ACTIVATION_USER);
+    }
+
+    @GetMapping("/activation")
+    public Map<String, Object> activationStatus(HttpServletRequest request) {
+        Object uid = activationUser(request);
+        if (uid != null) {
+            var users = db.queryForList("SELECT name,active,role,patient_id,must_change_password FROM users WHERE id=?", uid);
+            if (!users.isEmpty() && pendingPatientAccount(users.get(0))) return activationPrompt(users.get(0));
+        }
+        return Map.of("activationRequired", false);
+    }
+
+    @DeleteMapping("/activation")
+    public Map<String, Boolean> cancelActivation(HttpServletRequest request) {
+        var session = request.getSession(false);
+        if (session != null && session.getAttribute(ACTIVATION_USER) != null) session.invalidate();
+        return Map.of("ok", true);
+    }
+
+    @PostMapping("/activation")
+    public ResponseEntity<?> activate(@RequestBody Map<String, Object> input, HttpServletRequest request,
+        @NonNull HttpServletResponse response) {
+        Object uid = activationUser(request);
+        if (uid == null) return activationError(HttpStatus.UNAUTHORIZED, "Activation session expired. Sign in again.");
+        if (!(input.get("password") instanceof String password)) throw bad("New password is required");
+        validatePassword(password);
+        if (!password.equals(input.get("confirmPassword"))) throw bad("Passwords do not match");
+        String code = requiredText(input, "code", "Activation code");
+        // A rejected attempt must commit its lockout counter before returning the error.
+        var error = tx.execute(status -> {
+            var users = db.queryForList("""
+                SELECT id,username,active,role,patient_id,must_change_password,activation_code_hash,
+                    locked_until,locked_until>CURRENT_TIMESTAMP AS locked,
+                    activation_expires_at>CURRENT_TIMESTAMP AS code_valid
+                FROM users WHERE id=? FOR UPDATE
+                """, uid);
+            if (users.isEmpty() || !pendingPatientAccount(users.get(0))) {
+                return activationError(HttpStatus.UNAUTHORIZED, "Activation session expired. Sign in again.");
+            }
+            var user = users.get(0);
+            if (truth(user.get("locked"))) {
+                return activationError(HttpStatus.TOO_MANY_REQUESTS, "Account temporarily locked. Try again later.");
+            }
+            if (!truth(user.get("code_valid")) || !(user.get("activation_code_hash") instanceof byte[] hash)) {
+                return activationError(HttpStatus.GONE, "Activation code expired. Contact the clinic for a replacement.");
+            }
+            if (!code.matches("[A-Za-z0-9_-]{32}") || !MessageDigest.isEqual(hash, activationHash(code))) {
+                if (user.get("locked_until") != null) {
+                    db.update("UPDATE users SET failed_attempts=0,locked_until=NULL WHERE id=?", uid);
+                }
+                failedAuthentication(user, "ACTIVATION_FAILED");
+                return activationError(HttpStatus.BAD_REQUEST, "Activation code is incorrect.");
+            }
+            db.update("""
+                UPDATE users SET password_hash=?,must_change_password=false,password_changed_at=CURRENT_TIMESTAMP,
+                    activation_code_hash=NULL,activation_expires_at=NULL,failed_attempts=0,locked_until=NULL WHERE id=?
+                """, enc.encode(password), uid);
+            log(user, "ACTIVATE_PATIENT_ACCOUNT", "users", id(uid), null, null);
+            log(user, "LOGIN", "users", id(uid), null, null);
+            return null;
+        });
+        return error != null ? error : ResponseEntity.ok(startSession(request, response, uid));
+    }
+
+    private ResponseEntity<Map<String, String>> activationError(HttpStatus status, String message) {
+        return ResponseEntity.status(status).body(Map.of("message", message));
     }
 
     @GetMapping("/me")
@@ -321,7 +429,7 @@ public class ClinicApi {
         String p = b.get("password");
         if (p == null) throw bad("Password is required");
         validatePassword(p);
-        db.update("UPDATE users SET password_hash=? WHERE id=?", enc.encode(p), a.get("id"));
+        db.update("UPDATE users SET password_hash=?,password_changed_at=CURRENT_TIMESTAMP WHERE id=?", enc.encode(p), a.get("id"));
         log(a, "PASSWORD_CHANGED", "users", id(a.get("id")), null, null);
         return Map.of("ok", true);
     }
@@ -395,33 +503,91 @@ public class ClinicApi {
         var permissions = (Map<?, ?>) a.get("permissions");
         Object level = permissions.get(t);
         if (write ? !"edit".equals(level) : !("view".equals(level) || "edit".equals(level))) throw denied();
+        if (write && (t.equals("notes") || t.equals("programs")) && !truth(a.get("clinical_notes_access"))) throw denied();
     }
 
     @NonNull
     private String select(String t) {
         return switch (t) {
-        case "users" -> "SELECT id,username,name,role,patient_id,active,created_at FROM users";
-        case "appointments" -> "SELECT a.*,s.name AS service_name FROM appointments a JOIN services s ON s.id=a.service_id";
+        case "users" -> "SELECT id,username,name,role,patient_id,active,clinical_notes_access,created_at FROM users";
+        case "appointments" -> """
+            SELECT a.id,a.patient_id,a.service_id,to_char(a.visit_date,'YYYY-MM-DD') AS visit_date,
+                   CAST(a.visit_time AS text) AS visit_time,a.status,a.visit_type,a.meeting_link,
+                   a.reason,a.created_at,s.name AS service_name
+            FROM appointments a JOIN services s ON s.id=a.service_id
+            """;
         case "expenses" -> "SELECT e.*, EXISTS(SELECT 1 FROM expense_receipts r WHERE r.expense_id=e.id) AS has_receipt FROM expenses e";
-        case "messages" -> messageSelect();
-        case "bills" -> "SELECT b.*,COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.bill_id=b.id),0) AS paid,b.amount-COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.bill_id=b.id),0) AS balance,CASE WHEN b.amount<=COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.bill_id=b.id),0) THEN \'Paid\' WHEN b.due_date<CURRENT_DATE THEN \'Overdue\' WHEN EXISTS(SELECT 1 FROM payments p WHERE p.bill_id=b.id) THEN \'Partially paid\' ELSE \'Unpaid\' END AS status FROM bills b";
+        case "programs" -> """
+            SELECT p.*,
+                   COALESCE(p.custom_exercise_name, e.name) AS exercise_name,
+                   e.category AS exercise_category,
+                   COALESCE(e.description, e.instructions) AS exercise_description,
+                   e.purpose AS exercise_purpose
+            FROM programs p
+            LEFT JOIN exercises e ON e.id=p.exercise_id
+            """;
+        case "bills" -> """
+            SELECT b.*, person.name AS patient_name, ledger.paid,
+                   CASE WHEN b.amount >= 0 THEN GREATEST(b.amount - ledger.paid, 0) END AS balance,
+                   CASE WHEN b.amount >= 0 AND b.amount <= ledger.paid THEN 'Paid'
+                        WHEN ledger.paid > 0 THEN 'Partially paid' ELSE 'Unpaid' END AS payment_status,
+                   CASE WHEN b.amount >= 0 AND b.amount <= ledger.paid THEN 'Paid'
+                        WHEN b.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date THEN 'Overdue'
+                        WHEN ledger.paid > 0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
+            FROM bills b LEFT JOIN patients person ON person.id=b.patient_id
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(SUM(pay.amount),0) AS paid FROM payments pay WHERE pay.bill_id=b.id
+            ) ledger
+            """;
+        case "payments" -> """
+            SELECT pay.id,pay.bill_id,pay.amount,pay.payment_date,pay.method,pay.reference_no,pay.created_at,
+                   b.patient_id,person.name AS patient_name
+            FROM payments pay JOIN bills b ON b.id=pay.bill_id
+            LEFT JOIN patients person ON person.id=b.patient_id
+            """;
         default -> "SELECT * FROM \"" + t + "\"";
         };
     }
 
-    private String messageSelect() {
-        return """
-            SELECT m.id,m.patient_id,m.message,m.sender,
-                   m.created_at AT TIME ZONE 'UTC' AS created_at,
-                   m.delivered_at,m.seen_at,
-                   CASE WHEN (SELECT role FROM users WHERE username=m.sender)='PATIENT'
-                        THEN 'PATIENT' ELSE 'CLINIC' END AS sender_side
-            FROM messages m
-            """;
+    private static final String MESSAGE_VISIBLE = """
+        NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.user_id=? AND h.message_id=m.id)
+        """;
+
+    private List<Map<String, Object>> visibleMessages(Map<String, Object> actor, @Nullable Long patientId, boolean ascending) {
+        String sql = """
+            SELECT m.id,m.patient_id,
+                   CASE WHEN m.deleted_at IS NULL THEN m.message ELSE 'This message was deleted.' END AS message,
+                   m.sender,m.created_at AT TIME ZONE 'UTC' AS created_at,
+                   m.delivered_at,m.seen_at,m.sender_side,m.revision,m.edited_at,m.deleted_at,
+                   COALESCE(m.sender_id=?,false) AS owned
+            FROM messages m JOIN patients p ON p.id=m.patient_id
+            WHERE p.archived_at IS NULL AND """ + " " + MESSAGE_VISIBLE;
+        var arguments = new ArrayList<Object>(List.of(actor.get("id"), actor.get("id")));
+        if (patientId != null) {
+            sql += " AND m.patient_id=?";
+            arguments.add(patientId);
+        }
+        return db.queryForList(sql + (ascending ? " ORDER BY m.id" : " ORDER BY m.id DESC"), arguments.toArray());
+    }
+
+    private Map<String, Object> financeDates(Map<String, Object> row) {
+        var result = new LinkedHashMap<>(row);
+        for (String field : List.of("payment_date", "bill_date", "due_date")) {
+            if (result.get(field) instanceof java.sql.Date date) result.put(field, date.toLocalDate().toString());
+        }
+        return result;
     }
 
     private List<Map<String, Object>> list(String t, Map<String, Object> a) {
         access(t, a, false);
+        if (t.equals("notes")) return treatmentNotes.list(null);
+        if (t.equals("messages")) return visibleMessages(a, patient(a) ? id(a.get("patient_id")) : null, false);
+        if (t.equals("bills") || t.equals("payments")) {
+            var query = select(t) + (patient(a) ? " WHERE b.patient_id=?" : "")
+                + (t.equals("bills") ? " ORDER BY b.id DESC" : " ORDER BY pay.id DESC");
+            return (patient(a) ? db.queryForList(query, a.get("patient_id")) : db.queryForList(query))
+                .stream().map(this::financeDates).toList();
+        }
         if (t.equals("income") && (owner(a) || Set.of("view", "edit").contains(
                 Objects.toString(((Map<?, ?>) a.get("permissions")).get("services"), "none")))) {
             return db.queryForList("""
@@ -439,15 +605,14 @@ public class ClinicApi {
             return switch (t) {
             case "patients" -> db.queryForList(q + " WHERE id=?", pid);
             case "appointments" -> db.queryForList(q + " WHERE a.patient_id=? ORDER BY a.id DESC", pid);
-            case "programs", "messages" -> db.queryForList(q + " WHERE patient_id=? ORDER BY id DESC", pid);
-            case "bills" -> db.queryForList(q + " WHERE b.patient_id=? ORDER BY b.id DESC", pid);
-            case "payments" -> db.queryForList(q + " WHERE bill_id IN(SELECT id FROM bills WHERE patient_id=?) ORDER BY id DESC", pid);
-            case "exercises" -> db.queryForList(q + " WHERE id IN(SELECT exercise_id FROM programs WHERE patient_id=?)", pid);
+            case "programs" -> programRows(db.queryForList(q + " WHERE p.patient_id=? ORDER BY p.id DESC", pid));
+            case "exercises" -> db.queryForList(q + " WHERE id IN(SELECT exercise_id FROM programs WHERE patient_id=? AND exercise_id IS NOT NULL)", pid);
             case "services" -> db.queryForList(q);
             default -> throw denied();
             };
         }
         if (t.equals("patients")) return db.queryForList(q + " WHERE archived_at IS NULL ORDER BY id DESC");
+        if (t.equals("programs")) return programRows(db.queryForList(q + " ORDER BY p.id DESC"));
         return db.queryForList(q + (t.equals("appointments") ? " ORDER BY a.id DESC" : " ORDER BY id DESC"));
     }
 
@@ -458,6 +623,247 @@ public class ClinicApi {
         var result = list(t, a);
         log(a, "READ", t, null, null, null);
         return result;
+    }
+
+    @GetMapping("/records/notes")
+    public List<Map<String, Object>> notes(@RequestParam(name = "patientId", required = false) Long patientId,
+        HttpServletRequest request) {
+        var user = actor(request);
+        access("notes", user, false);
+        log(user, "READ", "notes", null, null, null);
+        return treatmentNotes.list(patientId);
+    }
+
+    @GetMapping("/records/programs/names")
+    public List<String> exerciseProgramNames(HttpServletRequest request) {
+        access("programs", actor(request), true);
+        return db.queryForList("SELECT name FROM exercise_program_names ORDER BY name_key", String.class);
+    }
+
+    private List<Map<String, Object>> programRows(List<Map<String, Object>> rows) {
+        return rows.stream().map(row -> {
+            Map<String, Object> result = new LinkedHashMap<>(row);
+            Object repetitions = result.remove("repetitions_text");
+            if (repetitions != null) result.put("repetitions", repetitions);
+            if (result.get("assigned_date") instanceof java.sql.Date assignedDate) {
+                result.put("assigned_date", assignedDate.toLocalDate().toString());
+            }
+            return result;
+        }).toList();
+    }
+
+    private String optionName(Object value, String label) {
+        if (!(value instanceof String text)) throw bad(label + " is required");
+        String name = text.replaceAll("(?U)\\s+", " ").strip();
+        if (name.isEmpty() || name.length() > 255 || name.matches("(?i)others([.:]+)?")) {
+            throw bad("Enter a valid " + label.toLowerCase(Locale.ROOT));
+        }
+        return name;
+    }
+
+    private String exerciseOptionKey(String name) {
+        return Objects.requireNonNull(db.queryForObject("SELECT spine_motion.exercise_option_key(?)", String.class, name));
+    }
+
+    private void resolveProgramName(Map<String, Object> v, boolean custom) {
+        String name = optionName(v.get("name"), "Program name");
+        String key = exerciseOptionKey(name);
+        if (custom) {
+            db.update("INSERT INTO exercise_program_names (name_key,name) VALUES (?,?) ON CONFLICT (name_key) DO NOTHING", key, name);
+        }
+        var names = db.queryForList("SELECT name FROM exercise_program_names WHERE name_key=?", String.class, key);
+        if (names.isEmpty()) throw bad("Select a saved program name or choose Others to add one.");
+        v.put("name", names.get(0));
+    }
+
+    static void validateExerciseVideoUrl(@Nullable Object urlObj) {
+        if (urlObj == null) return;
+        String url = urlObj.toString().strip();
+        if (url.isEmpty()) return;
+        try {
+            var uri = new java.net.URI(url);
+            if ("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getHost().contains(".")
+                && uri.getRawUserInfo() == null && url.chars().noneMatch(c -> "<>\"'\\".indexOf(c) >= 0 || c == 96)
+                && uri.getPort() <= 65535) return;
+        } catch (java.net.URISyntaxException e) {
+            // Malformed links get the same message as unsupported schemes.
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Please enter a valid HTTPS exercise video URL.");
+    }
+
+    private void storePrescribedRepetitions(Map<String, Object> v) {
+        if (!v.containsKey("repetitions")) return;
+        String text = Objects.toString(v.get("repetitions"), "");
+        if (text.length() > 100) throw bad("Repetitions is too long");
+        BigDecimal number;
+        try {
+            number = new BigDecimal(text);
+        } catch (NumberFormatException e) {
+            v.put("repetitions", null);
+            v.put("repetitions_text", text);
+            return;
+        }
+        if (number.signum() < 0 || number.precision() - (long) number.scale() > 12
+                || (number.signum() != 0 && number.stripTrailingZeros().scale() > 2)) {
+            throw bad("Enter a non-negative repetition count with up to two decimal places, or a description.");
+        }
+        v.put("repetitions", number.signum() == 0 ? BigDecimal.ZERO : number);
+        v.put("repetitions_text", null);
+    }
+
+    private List<Long> exercisesWithName(String key) {
+        // Include historical duplicates without name keys, using the stable lowest ID.
+        return db.queryForList("""
+            SELECT id FROM exercises WHERE name_key=? OR
+            (name_key IS NULL AND spine_motion.exercise_option_key(name)=?) ORDER BY id
+            """, Long.class, key, key);
+    }
+
+    private void lockExerciseName(String key) {
+        db.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "exercise-library:" + key);
+    }
+
+    private void validateExerciseLibraryRecord(Map<String, Object> v, @Nullable Map<String, Object> old) {
+        validateExerciseVideoUrl(v.get("video_url"));
+        if (Objects.toString(v.get("suggested_sets"), "").length() > 50
+                || Objects.toString(v.get("suggested_repetitions"), "").length() > 100) {
+            throw bad("Suggested sets or repetitions are too long");
+        }
+        if (v.containsKey("name") && (old == null || !Objects.equals(old.get("name"), v.get("name")))) {
+            String name = optionName(v.get("name"), "Exercise name");
+            String key = exerciseOptionKey(name);
+            lockExerciseName(key);
+            var matches = exercisesWithName(key);
+            if (matches.stream().anyMatch(found -> old == null || id(old.get("id")) != found.longValue())
+                && (old == null || !key.equals(exerciseOptionKey(old.get("name").toString())))) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "An exercise with this name already exists in the library.");
+            }
+            v.put("name", name);
+            // A spelling or spacing change on an existing legacy duplicate must not claim another row's key.
+            if (old == null || !key.equals(exerciseOptionKey(old.get("name").toString()))) v.put("name_key", key);
+        }
+    }
+
+    private boolean resolveAssignmentExercise(Map<String, Object> v, Map<String, Object> body,
+            Map<String, Object> actor, @Nullable Map<String, Object> old) {
+        validateExerciseVideoUrl(v.get("video_url"));
+        if (old != null && !v.containsKey("exercise_id") && !v.containsKey("custom_exercise_name")) return false;
+        var custom = v.get("custom_exercise_name");
+        if (old != null && custom != null && Objects.equals(custom, old.get("custom_exercise_name"))
+            && v.get("exercise_id") == null && old.get("exercise_id") == null
+            && !body.containsKey("custom_exercise_category")) {
+            v.remove("custom_exercise_name");
+            v.remove("exercise_id");
+            return false;
+        }
+        if (custom == null) {
+            if (v.get("exercise_id") == null) throw bad("Exercise is required");
+            if (counted("SELECT COUNT(*) FROM exercises WHERE id=?", v.get("exercise_id")) == 0) {
+                throw bad("Selected exercise does not exist");
+            }
+            v.put("custom_exercise_name", null);
+            return false;
+        }
+        if (v.get("exercise_id") != null) throw bad("Select an existing exercise or enter a custom exercise name.");
+        access("exercises", actor, false);
+        String name = optionName(custom, "Exercise name");
+        String key = exerciseOptionKey(name);
+        lockExerciseName(key);
+        var existing = exercisesWithName(key);
+        boolean reused = !existing.isEmpty();
+        long exerciseId;
+        if (reused) {
+            exerciseId = existing.get(0);
+        } else {
+            access("exercises", actor, true);
+            var library = new LinkedHashMap<String, Object>();
+            library.put("name", name);
+            library.put("name_key", key);
+            if (!(body.get("custom_exercise_category") instanceof String category)
+                || category.isBlank() || category.strip().length() > 255) throw bad("Enter a valid exercise category");
+            library.put("category", category.strip());
+            if (!(body.get("custom_exercise_instructions") instanceof String instructions) || instructions.isBlank()) {
+                throw bad("Reusable exercise instructions are required");
+            }
+            library.put("instructions", instructions.strip());
+            library.put("suggested_sets", v.get("sets") == null ? null : dec(v.get("sets")).stripTrailingZeros().toPlainString());
+            library.put("suggested_repetitions", v.get("repetitions"));
+            library.put("suggested_duration", v.get("duration"));
+            library.put("suggested_frequency", v.get("frequency"));
+            library.put("video_url", v.get("video_url"));
+            if (Objects.toString(library.get("suggested_repetitions"), "").length() > 100) {
+                throw bad("Repetitions is too long");
+            }
+            exerciseId = insert("exercises", library);
+            log(actor, "CREATE", "exercises", exerciseId, null, safe(library));
+        }
+        v.put("exercise_id", exerciseId);
+        v.put("custom_exercise_name", null);
+        return reused;
+    }
+
+    @GetMapping("/records/notes/{noteId}")
+    public Map<String, Object> treatmentNote(@PathVariable long noteId, HttpServletRequest request) {
+        var user = actor(request);
+        access("notes", user, false);
+        var note = treatmentNotes.detail(noteId);
+        log(user, "READ", "notes", noteId, null, null);
+        return note;
+    }
+
+    @GetMapping("/records/notes/appointment-links")
+    public List<Map<String, Object>> treatmentNoteLinks(HttpServletRequest request) {
+        access("notes", actor(request), false);
+        return treatmentNotes.appointmentLinks();
+    }
+
+    @GetMapping("/records/notes/options")
+    public Map<String, Object> treatmentNoteOptions(
+        @RequestParam(name = "patientId", required = false) Long patientId,
+        @RequestParam(name = "patientsOnly", defaultValue = "false") boolean patientsOnly,
+        HttpServletRequest request) {
+        var user = actor(request);
+        access("notes", user, true);
+        access("patients", user, false);
+        access("appointments", user, false);
+        boolean programs = owner(user) || Set.of("view", "edit").contains(
+            Objects.toString(((Map<?, ?>) user.get("permissions")).get("programs"), "none"));
+        return treatmentNotes.options(programs, patientId, patientsOnly);
+    }
+
+    @PostMapping("/records/notes/import")
+    @Transactional
+    public Map<String, Long> importTreatmentNote(@RequestBody Map<String, Object> input, HttpServletRequest request) {
+        var user = actor(request);
+        if (!owner(user)) throw denied();
+        long id = treatmentNotes.save(null, input, user, true);
+        log(user, "IMPORT", "notes", id, null, null);
+        return Map.of("id", id);
+    }
+
+    @PostMapping("/records/notes/{noteId}/amendments")
+    @Transactional
+    public Map<String, Long> amendTreatmentNote(@PathVariable long noteId, @RequestBody Map<String, Object> input,
+        HttpServletRequest request) {
+        var user = actor(request);
+        access("notes", user, true);
+        long amendmentId = treatmentNotes.amend(noteId, input, user);
+        log(user, "AMEND", "notes", noteId, null, Map.of("amendment_id", amendmentId));
+        return Map.of("id", amendmentId);
+    }
+
+    @GetMapping("/patient/treatment-summaries")
+    public List<Map<String, Object>> patientTreatmentSummaries(HttpServletRequest request) {
+        var user = actor(request);
+        if (!patient(user) || user.get("patient_id") == null) throw denied();
+        return treatmentNotes.shared(user.get("patient_id"));
+    }
+
+    @GetMapping("/appointments/sync")
+    public List<Map<String, Object>> syncPatientAppointments(HttpServletRequest request) {
+        var a = actor(request);
+        if (!patient(a)) throw denied();
+        return list("appointments", a);
     }
 
     @GetMapping("/messages/sync")
@@ -473,8 +879,135 @@ public class ClinicApi {
         } else {
             conversationPatientId = patientId;
         }
-        return db.queryForList(messageSelect() + " WHERE m.patient_id=? ORDER BY m.id",
-            conversationPatientId);
+        return visibleMessages(a, conversationPatientId, true);
+    }
+
+    @GetMapping("/messages/workspace")
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String, Object> messageWorkspace(@RequestParam(name = "patient_id", required = false) Long patientId,
+            HttpServletRequest request) {
+        var a = actor(request);
+        access("messages", a, false);
+        boolean patientWorkspace = patient(a);
+        if (patientWorkspace) patientId = id(a.get("patient_id"));
+        else access("patients", a, false);
+        String sql = """
+            SELECT p.id,p.name,latest.id AS last_message_id,latest.preview,latest.sent_at,
+                   unread.unread_count
+            FROM patients p
+            LEFT JOIN LATERAL (
+                SELECT m.id,CASE WHEN m.deleted_at IS NULL THEN LEFT(m.message,120)
+                                 ELSE 'This message was deleted.' END AS preview,
+                       m.created_at AT TIME ZONE 'UTC' AS sent_at
+                FROM messages m
+                WHERE m.patient_id=p.id AND """ + " " + MESSAGE_VISIBLE + """
+                ORDER BY m.id DESC LIMIT 1
+            ) latest ON true
+            CROSS JOIN LATERAL (
+                SELECT COUNT(*) AS unread_count FROM messages m
+                WHERE m.patient_id=p.id AND m.seen_at IS NULL AND m.deleted_at IS NULL
+                  AND m.sender_side=? AND """ + " " + MESSAGE_VISIBLE + """
+            ) unread
+            WHERE p.archived_at IS NULL
+            """;
+        var args = new ArrayList<Object>(List.of(a.get("id"), patientWorkspace ? "CLINIC" : "PATIENT", a.get("id")));
+        if (patientWorkspace) {
+            sql += " AND p.id=?";
+            args.add(patientId);
+        }
+        var recipients = db.queryForList(sql + " ORDER BY lower(p.name),p.id", args.toArray());
+        String pending = """
+            SELECT m.id FROM messages m JOIN patients p ON p.id=m.patient_id
+            WHERE p.archived_at IS NULL AND m.delivered_at IS NULL AND m.deleted_at IS NULL
+              AND m.sender_side=? AND """ + " " + MESSAGE_VISIBLE
+            + (patientWorkspace ? " AND m.patient_id=?" : "") + " ORDER BY m.id LIMIT 100";
+        var pendingArgs = new ArrayList<Object>(List.of(patientWorkspace ? "CLINIC" : "PATIENT", a.get("id")));
+        if (patientWorkspace) pendingArgs.add(patientId);
+        return Map.of("patients", recipients, "messages", patientId == null ? List.of() : visibleMessages(a, patientId, true),
+            "pending_delivery_ids", db.queryForList(pending, Long.class, pendingArgs.toArray()));
+    }
+
+    @PutMapping("/messages/{messageId}")
+    @Transactional
+    public Map<String, Object> editMessage(@PathVariable long messageId, @RequestBody Map<String, Object> body,
+            HttpServletRequest request) {
+        var a = actor(request);
+        access("messages", a, true);
+        if (!(body.get("message") instanceof String supplied) || supplied.isBlank()) throw bad("Enter a message.");
+        if (!(body.get("revision") instanceof Integer revision) || revision < 0) throw bad("A message revision is required.");
+        String text = supplied.strip();
+        var current = messageForChange(messageId, a);
+        requireMessageOwner(current, a);
+        if (current.get("deleted_at") != null || !revision.equals(current.get("revision"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This message changed. Close the editor and try again.");
+        }
+        if (text.equals(current.get("message"))) return Map.of("revision", revision);
+        db.update("""
+            INSERT INTO message_revisions(message_id,revision,previous_message,editor_id) VALUES (?,?,?,?)
+            """, messageId, revision, current.get("message"), a.get("id"));
+        var updated = row("""
+            UPDATE messages SET message=?, edited_at=clock_timestamp(), revision=revision+1 WHERE id=?
+            RETURNING revision,edited_at
+            """, text, messageId);
+        log(a, "EDIT_MESSAGE", "messages", messageId, null, Map.of("revision", revision + 1));
+        return updated;
+    }
+
+    @DeleteMapping("/messages/{messageId}")
+    @Transactional
+    public Map<String, Boolean> removeMessage(@PathVariable long messageId, @RequestParam String scope,
+            HttpServletRequest request) {
+        var a = actor(request);
+        access("messages", a, true);
+        if (!Set.of("me", "everyone").contains(scope)) throw bad("Select a deletion scope.");
+        var message = messageForChange(messageId, a);
+        if ("me".equals(scope)) {
+            if (db.update("INSERT INTO message_hides(user_id,message_id) VALUES (?,?) ON CONFLICT DO NOTHING",
+                    a.get("id"), messageId) > 0) {
+                log(a, "HIDE_MESSAGE", "messages", messageId, null, null);
+            }
+        } else {
+            requireMessageOwner(message, a);
+            if (db.update("UPDATE messages SET deleted_at=clock_timestamp(),deleted_by=? WHERE id=? AND deleted_at IS NULL",
+                    a.get("id"), messageId) > 0) {
+                log(a, "DELETE_MESSAGE_FOR_EVERYONE", "messages", messageId, null, null);
+            }
+        }
+        return Map.of("ok", true);
+    }
+
+    @DeleteMapping("/messages/conversations/{patientId}")
+    @Transactional
+    public Map<String, Boolean> removeConversation(@PathVariable long patientId, HttpServletRequest request) {
+        var a = actor(request);
+        access("messages", a, true);
+        requireConversationAccess(a, patientId);
+        int hidden = db.update("""
+            INSERT INTO message_hides(user_id,message_id)
+            SELECT ?,m.id FROM messages m
+            WHERE m.patient_id=? ORDER BY m.id
+            ON CONFLICT DO NOTHING
+            """, a.get("id"), patientId);
+        if (hidden > 0) log(a, "HIDE_CONVERSATION", "messages", null, null, Map.of("patient_id", patientId, "hidden", hidden));
+        return Map.of("ok", true);
+    }
+
+    private Map<String, Object> messageForChange(long messageId, Map<String, Object> a) {
+        return row("""
+            SELECT m.sender_id,m.message,m.revision,m.deleted_at
+            FROM messages m JOIN patients p ON p.id=m.patient_id
+            WHERE m.id=? AND p.archived_at IS NULL
+            """ + (patient(a) ? " AND m.patient_id=?" : "") + " FOR KEY SHARE OF p FOR NO KEY UPDATE OF m",
+            patient(a) ? new Object[]{messageId, a.get("patient_id")} : new Object[]{messageId});
+    }
+
+    private void requireConversationAccess(Map<String, Object> a, long patientId) {
+        if (patient(a) && id(a.get("patient_id")) != patientId) throw denied();
+        requireActivePatient(patientId);
+    }
+
+    private void requireMessageOwner(Map<String, Object> message, Map<String, Object> a) {
+        if (message.get("sender_id") == null || id(message.get("sender_id")) != id(a.get("id"))) throw denied();
     }
 
     @PostMapping("/messages/delivered")
@@ -513,11 +1046,12 @@ public class ClinicApi {
             : " AND m.delivered_at IS NULL";
         String sql = "UPDATE messages m " + statusUpdate
             + "WHERE m.id IN (" + placeholders + ") "
-            + "AND CASE WHEN (SELECT role FROM users WHERE username=m.sender)='PATIENT' "
-            + "THEN 'PATIENT' ELSE 'CLINIC' END=?"
-            + patientConstraint + unacknowledged;
+            + "AND m.sender_side=? AND m.deleted_at IS NULL "
+            + "AND EXISTS (SELECT 1 FROM patients p WHERE p.id=m.patient_id AND p.archived_at IS NULL) AND "
+            + MESSAGE_VISIBLE + patientConstraint + unacknowledged;
         var arguments = new ArrayList<Object>(messageIds);
         arguments.add(recipientSide);
+        arguments.add(a.get("id"));
         if (patient(a)) arguments.add(a.get("patient_id"));
         return Map.of("updated", db.update(sql, arguments.toArray()));
     }
@@ -611,7 +1145,7 @@ public class ClinicApi {
         if (b.isEmpty()) return;
         var args = new ArrayList<>(b.values());
         args.add(rid);
-        db.update("UPDATE \"" + t + "\" SET " + String.join(",", b.keySet().stream().map((k) -> "\"" + k + "\"=?").toList()) + " WHERE id=?", args.toArray(@Nullable Object[]::new));
+        db.update("UPDATE \"" + t + "\" SET " + String.join(",", b.keySet().stream().map((k) -> "\"" + k + "\"=?").toList()) + " WHERE id=?", args.toArray(size -> new @Nullable Object[size]));
     }
 
     private Map<String, Object> safe(Map<String, Object> b) {
@@ -619,7 +1153,124 @@ public class ClinicApi {
         m.remove("password_hash");
         m.remove("failed_attempts");
         m.remove("locked_until");
+        m.remove("activation_code_hash");
+        m.remove("activation_expires_at");
         return m;
+    }
+
+    private String normalizePatientName(String name) {
+        String normalized = name.replaceAll("(?U)\\s+", " ").trim();
+        if (normalized.isEmpty()) throw bad("Full name is required");
+        return normalized;
+    }
+
+    private void lockPatientRegistration(Map<String, Object> patient) {
+        // Serialize registration for the same date of birth before checking matching identities.
+        db.queryForList("SELECT pg_advisory_xact_lock(40521, CAST(? AS date) - DATE '1900-01-01')",
+            patient.get("birth_date"));
+        String digits = patient.get("mobile").toString().replaceAll("[^0-9]", "");
+        var duplicate = db.queryForList("""
+            SELECT id FROM patients
+            WHERE lower(btrim(regexp_replace(name, '[[:space:]]+', ' ', 'g')))=lower(?)
+              AND birth_date=?
+              AND (right(regexp_replace(mobile, '[^0-9]', '', 'g'), 10)=?
+                   OR lower(NULLIF(btrim(email), ''))=lower(?))
+            LIMIT 1
+            """, normalizePatientName(patient.get("name").toString()), patient.get("birth_date"),
+            digits.substring(digits.length() - 10), patient.get("email"));
+        if (!duplicate.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "A matching patient record already exists. Contact the clinic if you need help accessing it.");
+        }
+    }
+
+    private String newActivationCode() {
+        byte[] random = new byte[24];
+        ACTIVATION_RANDOM.nextBytes(random);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+    }
+
+    private byte[] activationHash(String code) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(code.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    private Map<String, Object> initialPatientCredentials(Object username, String code) {
+        return Map.of("username", username, "temporaryPassword", TEMPORARY_PATIENT_PASSWORD,
+            "activationCode", code, "role", "PATIENT");
+    }
+
+    private Map<String, Object> provisionPatientAccount(long patientId, String name, Map<String, Object> actor) {
+        String base = normalizePatientName(name);
+        String passwordHash = enc.encode(TEMPORARY_PATIENT_PASSWORD);
+        String code = newActivationCode();
+        byte[] codeHash = activationHash(code);
+        for (int number = 1; ; number++) {
+            String suffix = number == 1 ? "" : " " + number;
+            int baseLength = base.offsetByCodePoints(0, Math.min(base.codePointCount(0, base.length()), 255 - suffix.length()));
+            String username = base.substring(0, baseLength).stripTrailing() + suffix;
+            var inserted = db.queryForList("""
+                INSERT INTO users(username,name,role,patient_id,active,password_hash,must_change_password,
+                    activation_code_hash,activation_expires_at)
+                VALUES (?,?,'PATIENT',?,true,?,true,?,CURRENT_TIMESTAMP + INTERVAL '24 hours')
+                ON CONFLICT (lower(username)) DO NOTHING
+                RETURNING id
+                """, username, name, patientId, passwordHash, codeHash);
+            if (!inserted.isEmpty()) {
+                log(actor, "PROVISION_PATIENT_ACCOUNT", "users", id(inserted.get(0).get("id")), null,
+                    Map.of("patient_id", patientId, "username", username));
+                return initialPatientCredentials(username, code);
+            }
+        }
+    }
+
+    private Map<String, Object> activePatientForAccount(long patientId, boolean lock) {
+        if (lock) return row("SELECT name FROM patients WHERE id=? AND archived_at IS NULL FOR UPDATE", patientId);
+        return row("SELECT name FROM patients WHERE id=? AND archived_at IS NULL", patientId);
+    }
+
+    @GetMapping("/records/patients/{patientId}/account")
+    public Map<String, String> patientAccountStatus(@PathVariable long patientId, HttpServletRequest request) {
+        access("patients", actor(request), true);
+        activePatientForAccount(patientId, false);
+        var accounts = db.queryForList("SELECT active,role,patient_id,must_change_password FROM users WHERE patient_id=?", patientId);
+        if (accounts.isEmpty()) return Map.of("status", "unlinked");
+        return Map.of("status", pendingPatientAccount(accounts.get(0)) ? "pending" : "linked");
+    }
+
+    @PostMapping("/records/patients/{patientId}/account")
+    @Transactional
+    public Map<String, Object> createPatientAccount(@PathVariable long patientId, HttpServletRequest request) {
+        var actor = actor(request);
+        access("patients", actor, true);
+        var patient = activePatientForAccount(patientId, true);
+        if (counted("SELECT COUNT(*) FROM users WHERE patient_id=?", patientId) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This patient already has a linked account.");
+        }
+        return provisionPatientAccount(patientId, patient.get("name").toString(), actor);
+    }
+
+    @PostMapping("/records/patients/{patientId}/activation-code")
+    @Transactional
+    public Map<String, Object> replaceActivationCode(@PathVariable long patientId, HttpServletRequest request) {
+        var actor = actor(request);
+        access("patients", actor, true);
+        activePatientForAccount(patientId, true);
+        var user = row("""
+            SELECT id,username,active,role,patient_id,must_change_password FROM users WHERE patient_id=? FOR UPDATE
+            """, patientId);
+        if (!pendingPatientAccount(user)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This account is inactive or no longer needs activation.");
+        }
+        String code = newActivationCode();
+        db.update("""
+            UPDATE users SET activation_code_hash=?,activation_expires_at=CURRENT_TIMESTAMP + INTERVAL '24 hours' WHERE id=?
+            """, activationHash(code), user.get("id"));
+        log(actor, "REISSUE_PATIENT_ACTIVATION", "users", id(user.get("id")), null, Map.of("patient_id", patientId));
+        return initialPatientCredentials(user.get("username"), code);
     }
 
     private void validateClinicAppointmentTime(Object dateValue, Object timeValue) {
@@ -641,17 +1292,16 @@ public class ClinicApi {
         if (value == null || value.toString().isBlank()) return;
         try {
             var uri = new java.net.URI(value.toString().trim());
-            String scheme = uri.getScheme();
-            if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https")) || uri.getHost() == null) {
-                throw bad("Meeting link must be a valid HTTP or HTTPS URL.");
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+                || uri.getRawUserInfo() != null || uri.getPort() > 65535) {
+                throw bad("Meeting link must be a valid HTTPS URL without embedded credentials.");
             }
         } catch (java.net.URISyntaxException e) {
-            throw bad("Meeting link must be a valid HTTP or HTTPS URL.");
+            throw bad("Meeting link must be a valid HTTPS URL without embedded credentials.");
         }
     }
 
     private void checkAppointment(Map<String, Object> b, Long ignore) {
-        requireOnlineMeetingLink(b);
         if (!Set.of("Pending", "Scheduled", "Completed").contains(String.valueOf(b.get("status")))) return;
         // Serialize competing writes even when the slot has no appointment row to lock.
         db.queryForList("SELECT pg_advisory_xact_lock(hashtext('spine_motion.appointments'), "
@@ -786,6 +1436,193 @@ public class ClinicApi {
         return Map.of("ok", true);
     }
 
+    @GetMapping("/records/payments/bills")
+    public List<Map<String, Object>> paymentBills(HttpServletRequest request) {
+        var a = actor(request);
+        access("payments", a, true);
+        access("bills", a, false);
+        return db.queryForList(select("bills") + " WHERE b.amount>0 AND b.amount>ledger.paid ORDER BY b.id DESC")
+            .stream().map(this::financeDates).toList();
+    }
+
+    @GetMapping("/records/payments/bills/{billId}")
+    public Map<String, Object> paymentBill(@PathVariable long billId, HttpServletRequest request) {
+        var a = actor(request);
+        access("payments", a, true);
+        access("bills", a, false);
+        return financeDates(row(select("bills") + " WHERE b.id=?", billId));
+    }
+
+    private static class PaymentValidation extends ResponseStatusException {
+        private final String field;
+
+        PaymentValidation(HttpStatus status, String field, String message) {
+            super(status, message);
+            this.field = field;
+        }
+    }
+
+    private PaymentValidation paymentError(String field, String message) {
+        return new PaymentValidation(HttpStatus.BAD_REQUEST, field, message);
+    }
+
+    private BigDecimal paymentAmount(Object raw) {
+        String amount = Objects.toString(raw, "").strip();
+        if (amount.isEmpty()) throw paymentError("amount", "Please enter a payment amount.");
+        if (!amount.matches("-?[0-9]{1,12}(\\.[0-9]{1,2})?")) {
+            throw paymentError("amount", "Please enter a valid payment amount.");
+        }
+        var value = new BigDecimal(amount).setScale(2);
+        if (value.signum() < 0) throw paymentError("amount", "Negative payment amounts are not allowed.");
+        if (value.signum() == 0) throw paymentError("amount", "Payment amount must be greater than zero.");
+        return value;
+    }
+
+    private LocalDate paymentDate(Object raw) {
+        String date = Objects.toString(raw, "");
+        if (date.isBlank()) throw paymentError("payment_date", "Please select a payment date.");
+        LocalDate result;
+        try {
+            result = LocalDate.parse(date);
+            if (!date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") || result.getYear() < 1) {
+                throw new java.time.format.DateTimeParseException("Invalid payment date", date, 0);
+            }
+        } catch (java.time.format.DateTimeParseException e) {
+            throw paymentError("payment_date", "Please select a valid payment date.");
+        }
+        if (result.isAfter(LocalDate.now(CLINIC_TIME_ZONE))) {
+            throw paymentError("payment_date", "Payment date cannot be in the future.");
+        }
+        return result;
+    }
+
+    private static final Map<String, String> REQUIRED_PAYMENT_REFERENCES = Map.of(
+        "GCash", "Please enter the GCash reference number.",
+        "PayPal", "Please enter the PayPal transaction ID.",
+        "Bank transfer", "Please enter the bank transfer reference number."
+    );
+
+    private void validatePaymentReference(String method, Object raw, String reference) {
+        if ("Cash".equals(method)) return;
+        String requiredMessage = REQUIRED_PAYMENT_REFERENCES.get(method);
+        if ((raw != null && !(raw instanceof String)) || reference.length() > 255
+            || reference.matches("(?s).*[\\p{Cc}\\p{Cf}].*")
+            || (requiredMessage != null && !reference.isEmpty()
+                && !reference.matches("[A-Za-z0-9]+(?:[./_-][A-Za-z0-9]+)*"))) {
+            throw paymentError("reference_no", "Please enter a valid transaction reference number.");
+        }
+        if (requiredMessage != null && reference.isEmpty()) throw paymentError("reference_no", requiredMessage);
+    }
+
+    private void rejectDuplicatePaymentReference(String method, String reference) {
+        // Bill locks serialize payments on one bill. This lock also covers the same reference across bills.
+        db.queryForList("""
+            SELECT pg_advisory_xact_lock(hashtextextended('payment-reference:' || lower(?) || ':' || lower(?), 0))
+            """, method, reference);
+        if (!db.queryForList("""
+            SELECT id FROM payments WHERE reference_no IS NOT NULL
+              AND lower(method)=lower(?) AND lower(btrim(reference_no))=lower(?) LIMIT 1
+            """, method, reference).isEmpty()) {
+            throw new PaymentValidation(HttpStatus.CONFLICT, "reference_no",
+                "This transaction reference has already been recorded.");
+        }
+    }
+
+    private Map<String, Object> recordPayment(Map<String, Object> a, Map<String, Object> body) {
+        access("bills", a, false);
+        String billRef = Objects.toString(body.get("bill_id"), "");
+        if (billRef.isBlank()) throw paymentError("bill_id", "Please select a bill first.");
+        long billId = id(billRef);
+        var amount = paymentAmount(body.get("amount"));
+        var date = paymentDate(body.get("payment_date"));
+        String method = Objects.toString(body.get("method"), "");
+        if (method.isBlank()) throw paymentError("method", "Please select a payment method.");
+        if ("Bank transfer".equalsIgnoreCase(method)) method = "Bank transfer";
+        var methodField = fields("payments").stream().filter(f -> "method".equals(f.get("key"))).findFirst().orElseThrow();
+        if (!Arrays.asList(methodField.get("ref").toString().split(",")).contains(method)) {
+            throw paymentError("method", "Please select a valid payment method.");
+        }
+        Object rawReference = body.get("reference_no");
+        String reference = "Cash".equals(method) ? "" : Objects.toString(rawReference, "").strip();
+        UUID requestId = null;
+        if (body.get("request_id") != null) {
+            String key = body.get("request_id").toString();
+            try {
+                requestId = UUID.fromString(key);
+                if (!requestId.toString().equalsIgnoreCase(key)) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException e) {
+                throw bad("Invalid payment request ID. Reopen Record Payment and try again.");
+            }
+        }
+
+        // Take the bill lock first. A separate SELECT then sees payments committed by the previous writer.
+        var bill = row("SELECT id,patient_id FROM bills WHERE id=? FOR UPDATE", billId);
+        if (body.get("patient_id") != null && (bill.get("patient_id") == null
+            || id(body.get("patient_id")) != id(bill.get("patient_id")))) {
+            throw paymentError("bill_id", "The selected bill does not belong to that patient.");
+        }
+        if (requestId != null) {
+            var previous = savedPaymentRequest(requestId, billId, amount, date, method, reference);
+            if (previous.isPresent()) return paymentResult(previous.get(), billId, true);
+        }
+        validatePaymentReference(method, rawReference, reference);
+        var latest = row(select("bills") + " WHERE b.id=?", billId);
+        if (latest.get("balance") == null || dec(latest.get("amount")).signum() <= 0) {
+            throw paymentError("bill_id", "This bill has no payable balance. Select another bill.");
+        }
+        var balance = dec(latest.get("balance"));
+        if (amount.compareTo(balance) > 0) {
+            throw paymentError("amount", String.format(Locale.US,
+                "Payment cannot exceed the outstanding balance of \u20B1%,.2f.", balance));
+        }
+        if (body.get("expected_balance") != null && balance.compareTo(dec(body.get("expected_balance"))) != 0) {
+            throw new PaymentValidation(HttpStatus.CONFLICT, "amount",
+                "The outstanding balance changed. Review the updated balance before confirming this payment.");
+        }
+        if (REQUIRED_PAYMENT_REFERENCES.containsKey(method)) rejectDuplicatePaymentReference(method, reference);
+        var inserted = db.queryForList("""
+            INSERT INTO payments(bill_id,amount,payment_date,method,reference_no,request_id)
+            VALUES (?,?,?,?,?,?) ON CONFLICT (request_id) DO NOTHING RETURNING id
+            """, billId, amount, date, method, reference.isEmpty() ? null : reference, requestId);
+        if (inserted.isEmpty() && requestId != null) {
+            long previous = savedPaymentRequest(requestId, billId, amount, date, method, reference).orElseThrow();
+            return paymentResult(previous, billId, true);
+        }
+        long paymentId = id(inserted.get(0).get("id"));
+        var income = new LinkedHashMap<String, Object>();
+        income.put("description", "Payment for bill " + billId);
+        income.put("amount", amount);
+        income.put("transaction_date", date);
+        income.put("source", method);
+        income.put("payment_id", paymentId);
+        long incomeId = insert("income", income);
+        log(a, "CREATE", "income", incomeId, null, income);
+        log(a, "CREATE", "payments", paymentId, null,
+            Map.of("bill_id", billId, "amount", amount, "payment_date", date.toString(),
+                "method", method, "reference_no", reference));
+        return paymentResult(paymentId, billId, false);
+    }
+
+    private Optional<Long> savedPaymentRequest(UUID key, long billId, BigDecimal amount,
+            LocalDate date, String method, String reference) {
+        var rows = db.queryForList("""
+            SELECT id,bill_id,amount,payment_date,method,reference_no FROM payments WHERE request_id=?
+            """, key);
+        if (rows.isEmpty()) return Optional.empty();
+        var existing = rows.get(0);
+        if (id(existing.get("bill_id")) != billId || amount.compareTo(dec(existing.get("amount"))) != 0
+            || !date.toString().equals(existing.get("payment_date").toString())
+            || !method.equals(existing.get("method"))
+            || (!"Cash".equals(method) && !reference.equals(Objects.toString(existing.get("reference_no"), "")))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This payment request was used with different details. Review the payment history.");
+        }
+        return Optional.of(id(existing.get("id")));
+    }
+
+    private Map<String, Object> paymentResult(long paymentId, long billId, boolean replayed) {
+        return Map.of("id", paymentId, "bill", financeDates(row(select("bills") + " WHERE b.id=?", billId)), "replayed", replayed);
+    }
+
     @PostMapping("/records/{t}")
     @Transactional
     public Map<String, Object> create(@PathVariable
@@ -793,6 +1630,13 @@ public class ClinicApi {
     Map<String, Object> b, HttpServletRequest r) {
         var a = actor(r);
         access(t, a, true);
+        if (t.equals("payments")) return recordPayment(a, b);
+        if (t.equals("notes")) {
+            if (b.get("program_id") != null) access("programs", a, false);
+            long noteId = treatmentNotes.save(null, b, a, false);
+            log(a, "Finalized".equals(b.get("status")) ? "FINALIZE" : "CREATE", t, noteId, null, null);
+            return Map.of("id", noteId);
+        }
         b = new LinkedHashMap<>(b);
         if (patient(a)) {
             b.put("patient_id", a.get("patient_id"));
@@ -801,9 +1645,26 @@ public class ClinicApi {
                 b.remove("meeting_link");
             }
         }
+        boolean customProgram = t.equals("programs") && b.containsKey("custom_program_name");
+        if (customProgram) b.put("name", optionName(b.get("custom_program_name"), "Program name"));
         var v = clean(t, b, true);
+        boolean exerciseReused = false;
+        if (t.equals("programs")) {
+            resolveProgramName(v, customProgram);
+            exerciseReused = resolveAssignmentExercise(v, b, a, null);
+            storePrescribedRepetitions(v);
+        }
+        if (t.equals("exercises")) validateExerciseLibraryRecord(v, null);
         if (t.equals("services")) ensureUniqueServiceName(v, null);
-        if (t.equals("patients") && !truth(v.get("consent"))) throw bad("Privacy consent is required");
+        if (t.equals("patients")) {
+            if (!truth(v.get("consent"))) throw bad("Privacy consent is required");
+            lockPatientRegistration(v);
+            long patientId = insert(t, v);
+            var credentials = provisionPatientAccount(patientId, v.get("name").toString(), a);
+            log(a, "CREATE", t, patientId, null, safe(v));
+            return Map.of("id", patientId, "credentials", credentials);
+        }
+        if (t.equals("messages") && v.get("patient_id") == null) throw bad("Select a patient conversation.");
         // Billing follows the existing appointment link, including when that patient is archived.
         if (v.get("patient_id") != null && !t.equals("bills") && (!t.equals("users") || "PATIENT".equals(v.get("role")))) {
             requireActivePatient(v.get("patient_id"));
@@ -816,11 +1677,17 @@ public class ClinicApi {
             validateAppointmentService(v.get("service_id"));
             validateClinicAppointmentTime(v.get("visit_date"), v.get("visit_time"));
             if (patient(a) && LocalDate.parse(v.get("visit_date").toString()).isBefore(LocalDate.now(CLINIC_TIME_ZONE))) throw bad("Choose today or a later date");
+            requireOnlineMeetingLink(v);
             checkAppointment(v, null);
         }
-        if (t.equals("messages")) v.put("sender", a.get("username"));
+        if (t.equals("messages")) {
+            v.put("sender", a.get("username"));
+            v.put("sender_id", a.get("id"));
+            v.put("sender_side", patient(a) ? "PATIENT" : "CLINIC");
+        }
         if (t.equals("users")) {
             if (!v.containsKey("password_hash")) throw bad("Set an initial password");
+            if (!"STAFF".equals(v.get("role"))) v.remove("clinical_notes_access");
             if ("PATIENT".equals(v.get("role")) && v.get("patient_id") == null) throw bad("Link the patient account");
             if (!"PATIENT".equals(v.get("role"))) v.put("patient_id", null);
             v.putIfAbsent("active", true);
@@ -834,27 +1701,11 @@ public class ClinicApi {
             v.put("patient_id", ap.get("patient_id"));
             v.put("amount", amount);
         }
-        if (t.equals("payments")) {
-            var bill = row("SELECT * FROM bills WHERE id=? FOR UPDATE", v.get("bill_id"));
-            var paid = Objects.requireNonNull(db.queryForObject("SELECT COALESCE(SUM(amount),0) FROM payments WHERE bill_id=?", BigDecimal.class, bill.get("id")));
-            var amount = dec(v.get("amount"));
-            if (amount.signum() <= 0 || amount.compareTo(dec(bill.get("amount")).subtract(paid)) > 0) throw bad("Payment must be positive and cannot exceed the balance");
-        }
         if (Set.of("income", "expenses", "recurring").contains(t) && dec(v.get("amount")).signum() <= 0) throw bad("Amount must be positive");
         if (t.equals("reminders") && dec(v.get("minutes_before")).signum() <= 0) throw bad("Reminder timing must be positive");
         long rid = insert(t, v);
-        if (t.equals("payments")) {
-            var income = new LinkedHashMap<String, Object>();
-            income.put("description", "Payment for bill " + v.get("bill_id"));
-            income.put("amount", v.get("amount"));
-            income.put("transaction_date", v.get("payment_date"));
-            income.put("source", v.get("method"));
-            income.put("payment_id", rid);
-            long incomeId = insert("income", income);
-            log(a, "CREATE", "income", incomeId, null, income);
-        }
-        log(a, "CREATE", t, rid, null, safe(v));
-        return Map.of("id", rid);
+        log(a, "CREATE", t, rid, null, t.equals("messages") ? Map.of("patient_id", v.get("patient_id")) : safe(v));
+        return exerciseReused ? Map.of("id", rid, "exercise_reused", true) : Map.of("id", rid);
     }
 
     @PostMapping("/appointments/{appointmentId}/cancel")
@@ -898,6 +1749,12 @@ public class ClinicApi {
     Map<String, Object> b, HttpServletRequest r) {
         var a = actor(r);
         access(t, a, true);
+        if (t.equals("notes")) {
+            if (b.get("program_id") != null) access("programs", a, false);
+            treatmentNotes.save(rid, b, a, false);
+            log(a, "Finalized".equals(b.get("status")) ? "FINALIZE" : "UPDATE", t, rid, null, null);
+            return Map.of("ok", true);
+        }
         if (patient(a) || Set.of("payments", "bills", "messages").contains(t)) throw denied();
         var old = row("SELECT * FROM \"" + t + "\" WHERE id=? FOR UPDATE", rid);
         if (t.equals("patients") && old.get("archived_at") != null) {
@@ -909,10 +1766,31 @@ public class ClinicApi {
         }
         if (t.equals("income") && old.get("payment_id") != null) throw bad("Payment-linked income cannot be edited directly");
         if (t.equals("users") && id(a.get("id")) == rid && ((b.containsKey("role") && !Objects.equals(b.get("role"), old.get("role"))) || (b.containsKey("active") && truth(b.get("active")) != truth(old.get("active"))))) throw bad("Cannot change your own role or activation here");
+        boolean customProgram = t.equals("programs") && b.containsKey("custom_program_name");
+        if (customProgram) {
+            b = new LinkedHashMap<>(b);
+            b.put("name", optionName(b.get("custom_program_name"), "Program name"));
+        } else if (t.equals("programs") && Objects.equals(b.get("name"), old.get("name"))) {
+            // Retain the original value of a historical program, including its spelling and spacing.
+            b = new LinkedHashMap<>(b);
+            b.remove("name");
+        }
         var v = clean(t, b, false);
+        boolean exerciseReused = false;
+        if (t.equals("programs")) {
+            if (v.containsKey("name")) resolveProgramName(v, customProgram);
+            exerciseReused = resolveAssignmentExercise(v, b, a, old);
+            storePrescribedRepetitions(v);
+        }
+        if (t.equals("exercises")) validateExerciseLibraryRecord(v, old);
+        if (t.equals("programs") && v.containsKey("patient_id") && !Objects.equals(v.get("patient_id"), old.get("patient_id"))
+            && counted("SELECT COUNT(*) FROM notes WHERE program_id=?", rid) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "An exercise program linked to a treatment note must remain with its patient.");
+        }
         var merged = new LinkedHashMap<>(old);
         merged.putAll(v);
         for (var f : fields(t)) {
+            if (t.equals("programs") && "repetitions".equals(f.get("key")) && merged.get("repetitions_text") != null) continue;
             if (truth(f.get("required")) && (!(f.get("key") instanceof String key) || merged.get(key) == null)) {
                 throw bad(f.get("label") + " is required");
             }
@@ -923,6 +1801,10 @@ public class ClinicApi {
             throw bad("Reminder timing must be positive");
         }
         if (t.equals("appointments")) {
+            if (v.containsKey("patient_id") && !Objects.equals(v.get("patient_id"), old.get("patient_id"))
+                && counted("SELECT COUNT(*) FROM notes WHERE appointment_id=?", rid) > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "An appointment with a treatment note must remain linked to its patient.");
+            }
             var oldTime = LocalTime.parse(String.valueOf(old.get("visit_time")));
             var newTime = LocalTime.parse(String.valueOf(merged.get("visit_time")));
             boolean rescheduled = !String.valueOf(old.get("visit_date")).equals(String.valueOf(merged.get("visit_date"))) || !oldTime.equals(newTime);
@@ -944,16 +1826,25 @@ public class ClinicApi {
             if (v.containsKey("service_id") && !Objects.equals(id(v.get("service_id")), id(old.get("service_id")))) {
                 validateAppointmentService(v.get("service_id"));
             }
+            boolean typeChanged = !Objects.equals(old.get("visit_type"), merged.get("visit_type"));
+            if (statusChanged || typeChanged) requireOnlineMeetingLink(merged);
             if (rescheduled || statusChanged) checkAppointment(merged, rid);
-            else if (v.containsKey("visit_type") || v.containsKey("meeting_link")) requireOnlineMeetingLink(merged);
         }
         if (t.equals("services")) ensureUniqueServiceName(v, rid);
         if (t.equals("users")) {
             if ("PATIENT".equals(merged.get("role")) && merged.get("patient_id") == null) throw bad("Link the patient account");
             if (!"PATIENT".equals(merged.get("role"))) v.put("patient_id", null);
+            if (!"STAFF".equals(merged.get("role")) && truth(old.get("clinical_notes_access"))) v.put("clinical_notes_access", false);
+            else if (!"STAFF".equals(merged.get("role"))) v.remove("clinical_notes_access");
+            if (truth(old.get("must_change_password")) && (v.containsKey("password_hash")
+                || !Objects.equals(old.get("role"), merged.get("role"))
+                || !Objects.equals(old.get("patient_id"), merged.get("patient_id")))) {
+                throw bad("Pending patient accounts must complete activation before changing credentials or account links.");
+            }
             if (v.containsKey("password_hash")) {
                 v.put("failed_attempts", 0);
                 v.put("locked_until", null);
+                v.put("password_changed_at", Instant.now().atOffset(ZoneOffset.UTC));
             }
         }
         if (v.get("patient_id") != null && !Objects.equals(v.get("patient_id"), old.get("patient_id"))) {
@@ -961,8 +1852,11 @@ public class ClinicApi {
         }
         merged.putAll(v);
         update(t, rid, v);
+        if (t.equals("patients") && !Objects.equals(old.get("name"), merged.get("name"))) {
+            db.update("UPDATE users SET name=? WHERE patient_id=? AND role='PATIENT'", merged.get("name"), rid);
+        }
         log(a, "UPDATE", t, rid, safe(old), safe(merged));
-        return Map.of("ok", true);
+        return exerciseReused ? Map.of("ok", true, "exercise_reused", true) : Map.of("ok", true);
     }
 
     @DeleteMapping("/records/{t}/{rid}")
@@ -977,6 +1871,11 @@ public class ClinicApi {
             return "patients".equals(t) ? deletePatient(rid, a, r.getParameter("patientAction")) : deleteAppointment(rid, a);
         }
         access(t, a, true);
+        if (t.equals("notes")) {
+            treatmentNotes.deleteDraft(rid);
+            log(a, "DELETE", t, rid, null, null);
+            return Map.of("ok", true);
+        }
         if (!owner(a) || Set.of("users", "messages", "bills", "payments").contains(t)) throw denied();
         var old = row("SELECT * FROM \"" + t + "\" WHERE id=? FOR UPDATE", rid);
         if (t.equals("income") && old.get("payment_id") != null) throw bad("Payment-linked income cannot be deleted directly");
@@ -1075,7 +1974,11 @@ public class ClinicApi {
         // Spring MVC invokes the exception handlers through their annotations.
         @ExceptionHandler(ResponseStatusException.class)
         public ResponseEntity<?> status(ResponseStatusException e) {
-            return ResponseEntity.status(e.getStatusCode()).body(Map.of("message", Objects.toString(e.getReason(), "Request failed")));
+            var message = Objects.toString(e.getReason(), "Request failed");
+            if (e instanceof PaymentValidation validation) {
+                return ResponseEntity.status(e.getStatusCode()).body(Map.of("message", message, "field", validation.field));
+            }
+            return ResponseEntity.status(e.getStatusCode()).body(Map.of("message", message));
         }
 
         @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)

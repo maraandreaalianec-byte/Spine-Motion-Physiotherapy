@@ -23,9 +23,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Authentication and patient-scope checks with a local JDBC test double only. */
 class ClinicAuthTest {
-    private static final String USER_LOOKUP = "SELECT * FROM users WHERE username=?";
+    private static final String USER_LOOKUP = "SELECT * FROM users WHERE lower(username)=lower(?)";
     private static final String ACTOR_LOOKUP =
-        "SELECT id,username,name,role,patient_id,active FROM users WHERE id=?";
+        "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
     private static final String PATIENT_LOOKUP = "SELECT * FROM \"patients\" WHERE id=?";
 
     @Test
@@ -61,6 +61,30 @@ class ClinicAuthTest {
         assertThrows(IllegalStateException.class, () -> session.getAttribute("uid"));
         assertThrows(ResponseStatusException.class,
             () -> api.me(new MockHttpServletRequest()));
+    }
+
+    @Test
+    void temporaryPatientLoginCreatesOnlyAnActivationSession() throws Exception {
+        var encoder = new BCryptPasswordEncoder();
+        var database = new AuthJdbcTemplate();
+        var pending = user("PATIENT", encoder.encode("123456"), 12L);
+        pending.put("must_change_password", true);
+        database.userByUsername = pending;
+        var api = api(database, encoder);
+        var request = new MockHttpServletRequest();
+        var response = api.login(Map.of("username", "TEST_PATIENT", "password", "123456", "portal", "patient"),
+            request, new MockHttpServletResponse());
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(Map.of("activationRequired", true, "name", "Fictional Patient"), response.getBody());
+        var session = Objects.requireNonNull(request.getSession(false));
+        assertNull(session.getAttribute("uid"));
+        assertNull(session.getAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY));
+        assertTrue(database.updates.stream().noneMatch(sql -> sql.startsWith("UPDATE users SET failed_attempts=0")));
+        var denied = assertThrows(ResponseStatusException.class, () -> api.me(request));
+        assertEquals(HttpStatus.UNAUTHORIZED, denied.getStatusCode());
+        api.cancelActivation(request);
+        assertThrows(IllegalStateException.class, () -> session.getAttribute("uid"));
     }
 
     @Test
@@ -161,7 +185,7 @@ class ClinicAuthTest {
         @Override
         @Nullable
         public <T> T queryForObject(@NonNull String sql, @NonNull Class<T> requiredType, @Nullable Object @Nullable ... args) {
-            if ("SELECT COUNT(*) FROM users WHERE username=?".equals(sql)) {
+            if ("SELECT COUNT(*) FROM users WHERE lower(username)=lower(?)".equals(sql)) {
                 return requiredType.cast(usernameCount);
             }
             throw new AssertionError("Unexpected test query: " + sql);

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { login, register, today } from '../services/api';
+import React, { useEffect, useRef, useState } from 'react';
+import { activatePatient, api, login, register, today } from '../services/api';
 import { getPasswordMatchState } from '../services/passwordMatch';
 
 function Brand() {
@@ -84,6 +84,20 @@ export default function Auth({ onLogin }) {
         [show, setShow] = useState(false),
         [registrationPassword, setRegistrationPassword] = useState(''),
         [confirmationPassword, setConfirmationPassword] = useState('');
+    const [activation, setActivation] = useState(null);
+    const activationRequest = useRef(false);
+    useEffect(() => {
+        let active = true;
+        api('/activation').then(result => {
+            if (active && result.activationRequired) {
+                setPortal('patient');
+                setActivation(result);
+            }
+        }).catch(() => {
+            // An existing activation session can also be resumed by signing in again.
+        });
+        return () => { active = false; };
+    }, []);
     function choose(p) {
         setPortal(p);
         setMode('login');
@@ -106,7 +120,13 @@ export default function Auth({ onLogin }) {
         setErr('');
         const f = new FormData(e.currentTarget);
         try {
-            onLogin(await login(f.get('username'), f.get('password'), portal));
+            const result = await login(f.get('username'), f.get('password'), portal);
+            if (result.activationRequired) {
+                setShow(false);
+                setActivation(result);
+            } else {
+                onLogin(result);
+            }
         } catch (e) {
             setErr(e.message);
         } finally {
@@ -133,6 +153,47 @@ export default function Auth({ onLogin }) {
             setBusy(false);
         }
     }
+    async function completeActivation(event) {
+        event.preventDefault();
+        if (activationRequest.current) return;
+        const fields = Object.fromEntries(new FormData(event.currentTarget));
+        if (fields.password.length < 12 || new TextEncoder().encode(fields.password).length > 72) {
+            setErr('Use at least 12 characters and at most 72 UTF-8 bytes for the password.');
+            return;
+        }
+        if (fields.password !== fields.confirmPassword) {
+            setErr('Passwords do not match.');
+            return;
+        }
+        activationRequest.current = true;
+        setBusy(true);
+        setErr('');
+        try {
+            onLogin(await activatePatient(fields));
+        } catch (error) {
+            if (error.status === 401) setActivation(null);
+            setErr(error.message);
+        } finally {
+            activationRequest.current = false;
+            setBusy(false);
+        }
+    }
+    async function leaveActivation() {
+        if (activationRequest.current) return;
+        activationRequest.current = true;
+        setBusy(true);
+        setErr('');
+        try {
+            await api('/activation', { method: 'DELETE' });
+            setActivation(null);
+            switchMode('login');
+        } catch (error) {
+            setErr(error.message);
+        } finally {
+            activationRequest.current = false;
+            setBusy(false);
+        }
+    }
     const passwordMatchState = getPasswordMatchState(registrationPassword, confirmationPassword);
     return (
         <div className="entry">
@@ -140,7 +201,7 @@ export default function Auth({ onLogin }) {
                 <Brand />
                 <span className="entry-header-note">Clinic Management &amp; Patient Portal</span>
             </header>
-            <main className={`entry-stage ${mode === 'register' && portal ? 'registration-stage' : ''}`}>
+            <main className={`entry-stage ${activation || (mode === 'register' && portal) ? 'registration-stage' : ''}`}>
                 <div className="entry-backdrop" aria-hidden="true">
                     <div>
                         <span className="entry-eyebrow">CONNECTED PHYSIOTHERAPY CARE</span>
@@ -169,7 +230,42 @@ export default function Auth({ onLogin }) {
                         </div>
                     </div>
                 </div>
-                {!portal ? (
+                {activation ? (
+                    <section className="entry-login entry-register" aria-labelledby="activation-heading">
+                        <div className="entry-login-head">
+                            <div className="entry-mini-art"><Portrait /></div>
+                            <span className="entry-eyebrow">PATIENT PORTAL</span>
+                            <h1 id="activation-heading">Create Your Password</h1>
+                            <p>Welcome, {activation.name}!</p>
+                            <p className="muted">Create a personal password before accessing your patient account.</p>
+                        </div>
+                        <form className="entry-form" onSubmit={completeActivation}>
+                            {err && <p role="alert" className="error">{err}</p>}
+                            <label className="field">
+                                Activation code
+                                <input name="code" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} required disabled={busy} />
+                            </label>
+                            <div className="entry-form-row password-fields">
+                                <label className="field">
+                                    New password
+                                    <input name="password" type={show ? 'text' : 'password'} autoComplete="new-password"
+                                        aria-describedby="activation-password-rules" minLength={12} required disabled={busy} />
+                                </label>
+                                <label className="field">
+                                    Confirm new password
+                                    <input name="confirmPassword" type={show ? 'text' : 'password'} autoComplete="new-password" required disabled={busy} />
+                                </label>
+                            </div>
+                            <p className="muted" id="activation-password-rules">Use at least 12 characters. Both passwords must match and differ from 123456.</p>
+                            <label className="entry-check">
+                                <input type="checkbox" checked={show} disabled={busy} onChange={event => setShow(event.target.checked)} />
+                                Show password
+                            </label>
+                            <button className="btn" disabled={busy}>{busy ? 'Saving password…' : 'Save Password & Continue'}</button>
+                            <button className="btn outline" type="button" disabled={busy} onClick={leaveActivation}>Back to Sign In</button>
+                        </form>
+                    </section>
+                ) : !portal ? (
                     <section className="role-dialog" aria-labelledby="role-heading">
                         <span className="entry-eyebrow">WELCOME TO SPINE &amp; MOTION</span>
                         <h1 id="role-heading">Which one are you?</h1>

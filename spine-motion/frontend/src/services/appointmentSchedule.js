@@ -1,3 +1,5 @@
+import { appointmentDateValue, appointmentTimeValue, formatAppointmentTime } from './appointmentDisplay.js';
+
 export const CLINIC_TIME_ZONE = 'Asia/Manila';
 
 function makeTimeSlots(openMinute, closeMinute) {
@@ -5,11 +7,10 @@ function makeTimeSlots(openMinute, closeMinute) {
     for (let minutes = openMinute; minutes < closeMinute; minutes += 30) {
         const hour = Math.floor(minutes / 60);
         const minute = minutes % 60;
-        const displayHour = hour % 12 || 12;
-        const period = hour < 12 ? 'AM' : 'PM';
+        const value = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
         slots.push({
-            value: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
-            label: `${displayHour}:${String(minute).padStart(2, '0')} ${period}`,
+            value,
+            label: formatAppointmentTime(value),
         });
     }
     return slots;
@@ -25,7 +26,7 @@ export function clinicScheduleForDate(date) {
         };
     }
 
-    const dateAtNoonUtc = new Date(`${date}T12:00:00.000Z`);
+    const dateAtNoonUtc = new Date(`${appointmentDateValue(date)}T12:00:00.000Z`);
     if (Number.isNaN(dateAtNoonUtc.getTime())) {
         return {
             day: '',
@@ -62,13 +63,11 @@ export function clinicScheduleForDate(date) {
 }
 
 export function isClinicAppointmentTime(date, time) {
-    const text = String(time || '');
-    if (!/^\d{2}:\d{2}(?::00(?:\.0+)?)?$/.test(text)) return false;
-    const value = text.slice(0, 5);
+    const value = appointmentTimeValue(time);
     return clinicScheduleForDate(date).times.some(slot => slot.value === value);
 }
 
 export function isSameAppointmentTime(left, right) {
-    const normalize = time => String(time || '').replace(/\.0+$/, '').replace(/^(\d{2}:\d{2}):00$/, '$1');
-    return normalize(left) === normalize(right);
+    const normalized = appointmentTimeValue(left);
+    return normalized !== '' && normalized === appointmentTimeValue(right);
 }

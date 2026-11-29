@@ -218,6 +218,48 @@
                 "label": "Instructions",
                 "type": "textarea",
                 "required": true
+            },
+            {
+                "key": "description",
+                "label": "Description",
+                "type": "textarea",
+                "required": false
+            },
+            {
+                "key": "purpose",
+                "label": "Purpose",
+                "type": "textarea",
+                "required": false
+            },
+            {
+                "key": "suggested_sets",
+                "label": "Suggested sets",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "suggested_repetitions",
+                "label": "Suggested repetitions",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "suggested_duration",
+                "label": "Suggested duration",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "suggested_frequency",
+                "label": "Suggested frequency",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "video_url",
+                "label": "Exercise Video URL",
+                "type": "text",
+                "required": false
             }
         ],
         "patient": false
@@ -243,7 +285,13 @@
                 "label": "Exercise",
                 "type": "ref",
                 "ref": "exercises",
-                "required": true
+                "required": false
+            },
+            {
+                "key": "custom_exercise_name",
+                "label": "Specify Exercise Name",
+                "type": "text",
+                "required": false
             },
             {
                 "key": "sets",
@@ -254,7 +302,7 @@
             {
                 "key": "repetitions",
                 "label": "Repetitions",
-                "type": "number",
+                "type": "text",
                 "required": true
             },
             {
@@ -273,6 +321,12 @@
                 "key": "instructions",
                 "label": "Therapist instructions",
                 "type": "textarea",
+                "required": false
+            },
+            {
+                "key": "video_url",
+                "label": "Exercise Video URL",
+                "type": "text",
                 "required": false
             },
             {
@@ -380,7 +434,7 @@
                 "key": "method",
                 "label": "Method",
                 "type": "select",
-                "ref": "Cash,GCash,Maya,Bank transfer,Online payment",
+                "ref": "Cash,GCash,PayPal,Bank transfer,Maya,Online payment",
                 "required": true
             },
             {
@@ -591,6 +645,12 @@
             {
                 "key": "active",
                 "label": "Active",
+                "type": "checkbox",
+                "required": false
+            },
+            {
+                "key": "clinical_notes_access",
+                "label": "Authorize clinical documentation",
                 "type": "checkbox",
                 "required": false
             },

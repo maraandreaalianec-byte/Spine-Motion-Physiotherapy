@@ -32,8 +32,10 @@ assert.match(messagesSource, /IntersectionObserver/);
 assert.match(messagesSource, /entry\.intersectionRatio >= 0\.5/);
 assert.ok(messagesSource.includes("acknowledgeMessages('/messages/delivered'"));
 assert.ok(messagesSource.includes("acknowledgeMessages('/messages/seen'"));
-assert.match(messagesSource, /m\.sender === user\.username && <small className=\{'message-status/);
+assert.match(messagesSource, /m\.owned && !m\.deleted_at && <small className=\{'message-status/);
 assert.match(messagesSource, /message-timestamp[\s\S]*message-status/);
+assert.match(messagesSource, /setWorkspace\(\{ \.\.\.latest, patientId: pid \}\)/);
+assert.doesNotMatch(messagesSource, /mergeMessageUpdates/);
 
 const apiSource = await readFile(
     new URL('../backend/src/main/java/ph/spinemotion/ClinicApi.java', import.meta.url),

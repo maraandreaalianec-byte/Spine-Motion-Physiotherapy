@@ -1,21 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Calendar from '../components/Calendar';
+import MeetingLink from '../components/MeetingLink';
+import TreatmentNoteDialog, { notesPath } from '../components/TreatmentNoteDialog';
 import { canView, canWrite } from '../services/permissions';
 import { Link } from 'react-router-dom';
 import modules from '../services/modules.json';
 import { api, today, money } from '../services/api';
 import { appointmentPayload } from '../services/appointmentServices';
 import { clinicScheduleForDate, isClinicAppointmentTime, isSameAppointmentTime } from '../services/appointmentSchedule';
-import { filterPatients } from '../services/patientSearch';
+import { comparePatientNames, filterPatientReferences, matchesPatientName, normalizePatientSearch } from '../services/patientSearch';
+import PatientPicker, { patientLoadError } from '../components/PatientPicker';
+import SearchablePicker from '../components/SearchablePicker';
+import RecordPayment from '../components/RecordPayment';
+import { paymentBillLabel } from '../services/paymentForm';
+import { ExerciseField, ExerciseVideo, exerciseDetailFields } from '../components/ExerciseDetails';
+import StaffAccessNotice from '../components/StaffAccessNotice';
+import { OTHERS_OPTION, exerciseDefaults, filterExerciseOptions, isValidExerciseVideoUrl, prescriptionKeys, uniqueExercises } from '../services/exerciseLibrary';
+import { exerciseProgramNamesPath, filterExerciseProgramNames } from '../services/exerciseProgramNames';
+import { eligibleNoteAppointment } from '../services/treatmentNotes';
 import { formatConsentDate, formatDateOfBirth } from '../services/dateFormatting';
-import { formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
+import { appointmentDateValue, appointmentTimeValue, formatAppointmentDate, formatAppointmentTime, formatAppointmentInstant } from '../services/appointmentDisplay';
 import { useData, Heading, Modal, Display, Status } from '../components/Common';
+const savedExerciseOption = '__saved_exercise__';
 const statusField = { key: 'status', label: 'Status', type: 'text' };
 const titles = {
     patients: 'Register patient', appointments: 'Create appointment', bills: 'Create bill', payments: 'Record payment', notes: 'New session note', programs: 'Assign exercise', messages: 'Send message', income: 'Record income', expenses: 'Record expense', users: 'Create account'
 };
-export default function Records({ module, user }) {
+export default function Records({ module, user, refreshAccess }) {
     const m = modules[module], patient = user.role === 'PATIENT', owner = user.role === 'OWNER';
+    const writable = canWrite(user, module);
     // Load this module and the related records used by dropdown fields.
     const refsNeeded = [...new Set(m.fields.filter(f => f.type === 'ref').map(f => f.ref))];
     const paths = [...new Set([module, ...refsNeeded.filter(t => canView(user, t))])].map(x => '/records/' + x);
@@ -23,37 +36,85 @@ export default function Records({ module, user }) {
     if (!patient && refsNeeded.includes('patients') && canView(user, 'patients')) {
         paths.push('/records/patients/archived-references');
     }
-    const { data, error, loading, refresh } = useData(paths);
+    const patientAppointments = patient && module === 'appointments';
+    const canViewTreatmentNotes = module === 'appointments' && canView(user, 'notes');
+    const canWriteTreatmentNotes = canViewTreatmentNotes && canWrite(user, 'notes');
+    const noteLinksPath = notesPath + '/appointment-links';
+    const { data: noteLinks, error: noteLinksError, refresh: refreshNoteLinks } = useData(canViewTreatmentNotes ? [noteLinksPath] : []);
+    const [noteDialog, setNoteDialog] = useState(null);
+    const [noteMessage, setNoteMessage] = useState('');
+    const { data, error, loading, refresh, syncNow, syncError } = useData(paths, patientAppointments
+        ? { key: '/records/appointments', endpoint: '/appointments/sync' }
+        : undefined);
     const records = data['/records/' + module] || [];
     const refs = Object.fromEntries(refsNeeded.map(t => [t, data['/records/' + t] || []]));
     if (refs.patients && data['/records/patients/archived-references']?.length) {
         const patients = [...refs.patients, ...data['/records/patients/archived-references']];
         refs.patients = [...new Map(patients.map(row => [row.id, row])).values()];
     }
-    const [q, setQ] = useState(''), [status, setStatus] = useState(''), [start, setStart] = useState(''), [end, setEnd] = useState(''), [form, setForm] = useState(null), [detail, setDetail] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [patientSearch, setPatientSearch] = useState(''), [patientResultsOpen, setPatientResultsOpen] = useState(false), [activePatientIndex, setActivePatientIndex] = useState(-1);
-    const [deleteTarget, setDeleteTarget] = useState(null), [deleteStep, setDeleteStep] = useState(0), [deleteBusy, setDeleteBusy] = useState(false), [deleteError, setDeleteError] = useState(''), [deleteSuccess, setDeleteSuccess] = useState('');
-    const [cancelTarget, setCancelTarget] = useState(null), [cancelBusy, setCancelBusy] = useState(false), [cancelError, setCancelError] = useState(''), [cancelSuccess, setCancelSuccess] = useState('');
-    const [patientAction, setPatientAction] = useState(null);
-    const deleteInFlight = useRef(false);
-    const [receipt, setReceipt] = useState(null);
+    const [q, setQ] = useState(''), [status, setStatus] = useState(''), [start, setStart] = useState(''), [end, setEnd] = useState(''), [form, setForm] = useState(null), [detailSelection, setDetail] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
+    const { data: programNameData, loading: programNamesLoading, error: programNamesError, refresh: retryProgramNames } =
+        useData(module === 'programs' && writable && form ? [exerciseProgramNamesPath] : []);
+    const programNames = programNameData[exerciseProgramNamesPath] || [];
+    const [paymentOpen, setPaymentOpen] = useState(false);
+    const [paymentNotice, setPaymentNotice] = useState('');
     useEffect(() => {
-        if (module !== 'appointments') return undefined;
+        if (!['bills', 'payments'].includes(module)) return undefined;
         window.addEventListener('focus', refresh);
         return () => window.removeEventListener('focus', refresh);
     }, [module, refresh]);
+    const [exerciseSaveNotice, setExerciseSaveNotice] = useState('');
+    const prescriptionEdited = useRef(false);
+    const exerciseLibraryAvailable = canView(user, 'exercises');
+    const canAddToExerciseLibrary = canWrite(user, 'exercises');
+    const [deleteTarget, setDeleteTarget] = useState(null), [deleteStep, setDeleteStep] = useState(0), [deleteBusy, setDeleteBusy] = useState(false), [deleteError, setDeleteError] = useState(''), [deleteSuccess, setDeleteSuccess] = useState('');
+    const [cancelTarget, setCancelTarget] = useState(null), [cancelBusy, setCancelBusy] = useState(false), [cancelError, setCancelError] = useState(''), [cancelSuccess, setCancelSuccess] = useState('');
+    const [patientAction, setPatientAction] = useState(null);
+    const [accountStatus, setAccountStatus] = useState(null);
+    const [issuedCredentials, setIssuedCredentials] = useState(null);
+    const [copyStatus, setCopyStatus] = useState('');
+    const deleteInFlight = useRef(false);
+    const saveInFlight = useRef(false);
+    const editSnapshot = useRef(null);
+    const savedProgramName = module === 'programs' && form?.id ? editSnapshot.current?.name : undefined;
+    const [receipt, setReceipt] = useState(null);
+    const detail = module === 'appointments' && detailSelection
+        ? records.find(row => row.id === detailSelection.id)
+        : detailSelection;
+    useEffect(() => {
+        if (module !== 'appointments' || patient) return undefined;
+        window.addEventListener('focus', refresh);
+        return () => window.removeEventListener('focus', refresh);
+    }, [module, patient, refresh]);
+    useEffect(() => {
+        if (!canViewTreatmentNotes) return undefined;
+        window.addEventListener('focus', refreshNoteLinks);
+        return () => window.removeEventListener('focus', refreshNoteLinks);
+    }, [canViewTreatmentNotes, refreshNoteLinks]);
+
+    function treatmentNoteAction(appointment) {
+        if (!canViewTreatmentNotes || !noteLinks[noteLinksPath]) return null;
+        const linked = noteLinks[noteLinksPath].find(note => note.appointment_id === appointment.id);
+        const activePatient = refs.patients?.some(row => row.id === appointment.patient_id && !row.archived_at);
+        if (!linked && (!canWriteTreatmentNotes || !activePatient || !eligibleNoteAppointment(appointment))) return null;
+        return <button type="button" className="btn outline" onClick={() => {
+            setNoteMessage('');
+            setDetail(null);
+            setNoteDialog(linked ? { initialMode: 'view', noteId: linked.id } : { initialMode: 'new', preset: appointment });
+        }}>{linked ? 'View Treatment Note' : '+ Treatment Note'}</button>;
+    }
     const appointmentSchedule = module === 'appointments' && form
         ? clinicScheduleForDate(form.visit_date)
         : null;
-    const currentAppointment = module === 'appointments' && form?.id
-        ? records.find(row => String(row.id) === String(form.id))
-        : null;
-    const unchangedAppointmentTime = currentAppointment && form.visit_date === currentAppointment.visit_date
+    const currentAppointment = module === 'appointments' && form?.id ? editSnapshot.current : null;
+    const unchangedAppointmentTime = currentAppointment && form.visit_date === appointmentDateValue(currentAppointment.visit_date)
         && isSameAppointmentTime(form.visit_time, currentAppointment.visit_time);
     const serviceNames = [...new Set(refs.services?.map(service => service.name).filter(Boolean))];
-    const patientMatches = filterPatients((refs.patients || []).filter(row => !row.archived_at), patientSearch);
     let visible = m.fields.filter(f => ![
-        'password', 'instructions', 'subjective', 'objective', 'assessment', 'plan', 'template', 'description', 'reason', 'meeting_link', 'address', 'consent_date'
+        'password', 'instructions', 'subjective', 'objective', 'assessment', 'plan', 'template', 'description', 'reason', 'meeting_link', 'address', 'consent_date', 'custom_exercise_name', 'video_url'
     ].includes(f.key));
+    if (module === 'exercises') visible.push({ key: 'video_url', label: 'Video Guide' });
+    if (patient && module === 'programs') visible.push({ key: 'video_url', label: 'Exercise video' });
     if (module === 'bills')
         visible = [...visible.filter(f => f.key !== 'discount'), { key: 'paid', label: 'Paid', type: 'number' }, { key: 'balance', label: 'Balance', type: 'number' }, statusField];
     if (module === 'messages')
@@ -61,10 +122,26 @@ export default function Records({ module, user }) {
     if (patient)
         visible = visible.filter(f => f.key !== 'patient_id');
     const dateField = m.fields.find(f => f.type === 'date')?.key;
+    const query = module === 'patients' ? normalizePatientSearch(q) : q.toLowerCase();
+    function matchesQuery(record) {
+        if (!query) return true;
+        if (module === 'patients') {
+            const { name, ...otherFields } = record;
+            return matchesPatientName(name, query) ||
+                (!/^\p{L}$/u.test(query) && Object.values(otherFields).some(value => normalizePatientSearch(value).includes(query)));
+        }
+        return (module === 'payments' && paymentBillLabel(record).toLowerCase().includes(query))
+            || JSON.stringify(record).toLowerCase().includes(query) || visible.some(f => f.type === 'ref' &&
+            (refs[f.ref] || []).some(item => String(item.id) === String(record[f.key]) &&
+                (f.ref === 'patients' ? matchesPatientName(item.name, query) : String(item.name || '').toLowerCase().includes(query))));
+    }
     // Apply keyword, status, and date-range filters.
-    const rows = records.filter(r => (!q || JSON.stringify(r).toLowerCase().includes(q.toLowerCase()) || visible.some(f => f.type === 'ref' && (refs[f.ref] || []).some(x => String(x.id) === String(r[f.key]) && String(x.name || '').toLowerCase().includes(q.toLowerCase())))) && (!status || r.status === status) && (!start || String(r[dateField]) >= start) && (!end || String(r[dateField]) <= end));
+    const rows = records.filter(r => {
+        const date = ['appointments', 'bills', 'payments'].includes(module) ? appointmentDateValue(r[dateField]) : String(r[dateField]);
+        return matchesQuery(r) && (!status || r.status === status) && (!start || date >= start) && (!end || date <= end);
+    });
+    if (module === 'patients' && query) rows.sort(comparePatientNames);
     // Control which actions appear in the UI. The API also checks permissions.
-    const writable = canWrite(user, module);
     const editable = writable && !patient && !['bills', 'payments', 'messages'].includes(module);
     const confirmDeletion = module === 'patients' || module === 'appointments';
     const deletionLabel = module === 'patients' ? 'patient record' : 'appointment';
@@ -75,30 +152,89 @@ export default function Records({ module, user }) {
     function begin(row) {
         setErr('');
         setReceipt(null);
-        if (module === 'appointments' && !patient && !row) {
-            setPatientSearch('');
-            setPatientResultsOpen(false);
-            setActivePatientIndex(-1);
-        }
         const next = row ? { ...row, password: '' } : Object.fromEntries(m.fields.map(f => [f.key, f.type === 'date' ? today() : f.type === 'checkbox' ? f.key === 'active' : f.type === 'select' ? f.ref.split(',')[0] : '']));
+        if (module === 'programs') {
+            next.exercise_id = row?.exercise_id ? String(row.exercise_id) : row?.custom_exercise_name ? savedExerciseOption : '';
+            next.custom_exercise_name = '';
+            next.assigned_date = appointmentDateValue(next.assigned_date);
+            prescriptionEdited.current = !!row && prescriptionKeys.some(key => row[key] != null && row[key] !== '');
+            setExerciseSaveNotice('');
+            refresh();
+        }
+        if (module === 'exercises') setExerciseSaveNotice('');
         if (row && module === 'appointments' && next.visit_type !== 'Online') next.meeting_link = '';
         if (row && module === 'appointments') {
-            const service = refs.services.find(item => String(item.id) === String(row.service_id));
+            const service = refs.services?.find(item => String(item.id) === String(row.service_id));
             next.service_id = row.service_name || service?.name || '';
+            next.visit_date = appointmentDateValue(row.visit_date);
+            next.visit_time = appointmentTimeValue(row.visit_time);
         }
+        editSnapshot.current = row && (module === 'appointments' || module === 'programs') ? row : null;
         setForm(next);
     }
-    let formFields = m.fields.filter(f => !(module === 'bills' && ['patient_id', 'amount'].includes(f.key)) && !(patient && ['patient_id', 'status', 'meeting_link'].includes(f.key)));
+    function chooseExercise(id) {
+        if (id === String(form.exercise_id)) return;
+        const exercise = (refs.exercises || []).find(option => String(option.id) === id);
+        const defaults = exercise ? exerciseDefaults(exercise)
+            : id === savedExerciseOption ? Object.fromEntries(prescriptionKeys.map(key => [key, editSnapshot.current?.[key] ?? '']))
+            : null;
+        if (defaults && prescriptionEdited.current &&
+            prescriptionKeys.some(key => String(form[key] ?? '') !== String(defaults[key])) &&
+            !window.confirm('Replace the currently entered sets, repetitions, duration, frequency, and video with the selected exercise values?')) return;
+        if (defaults) prescriptionEdited.current = id === savedExerciseOption;
+        setForm(current => ({
+            ...current, ...defaults, exercise_id: id,
+            custom_exercise_name: '', custom_exercise_category: '', custom_exercise_instructions: '',
+        }));
+    }
+
+    function programPayload(values) {
+        if (form.use_custom_program_name) {
+            if (!form.custom_program_name?.trim()) throw new Error('Specify Program Name is required.');
+            values.custom_program_name = form.custom_program_name;
+            delete values.name;
+        } else if (!(form.id && values.name === savedProgramName) && !programNames.includes(values.name)) {
+            throw new Error('Select a saved program name or choose Others to add one.');
+        }
+        if (!form.exercise_id) throw new Error('Select an exercise or choose Others to add one.');
+        if (form.exercise_id === OTHERS_OPTION.id) {
+            if (!form.custom_exercise_name.trim()) throw new Error('Specify Exercise Name is required.');
+            if (!canAddToExerciseLibrary && !(refs.exercises || []).some(item =>
+                normalizePatientSearch(item.name) === normalizePatientSearch(form.custom_exercise_name))) {
+                throw new Error('Exercise Library edit access is required to add a new exercise.');
+            }
+            values.custom_exercise_name = form.custom_exercise_name;
+            values.custom_exercise_category = form.custom_exercise_category;
+            values.custom_exercise_instructions = form.custom_exercise_instructions;
+            delete values.exercise_id;
+        } else if (form.exercise_id === savedExerciseOption || (form.id && String(editSnapshot.current?.exercise_id) === form.exercise_id)) {
+            delete values.exercise_id;
+        }
+        return values;
+    }
+
+    function openDetail(row) {
+        setDetail(row);
+        if (patientAppointments) syncNow();
+    }
+    let formFields = m.fields.filter(f => !(module === 'bills' && ['patient_id', 'amount'].includes(f.key)) && !(patient && ['patient_id', 'status', 'meeting_link'].includes(f.key)) && !(module === 'programs' && ['custom_exercise_name'].includes(f.key)));
     // Submit a new or edited record to the backend, then refresh the list.
     async function save(e) {
         e.preventDefault();
+        if (['appointments', 'patients', 'programs', 'exercises'].includes(module) && saveInFlight.current) return;
+        saveInFlight.current = true;
         setBusy(true);
         setErr('');
         try {
             let v = Object.fromEntries(formFields.map(f => [f.key, form[f.key]]));
-            if (module === 'appointments' && !patient && !form.id && !form.patient_id) {
+            if (formFields.some(f => f.ref === 'patients' && f.required && !v[f.key])) {
                 throw new Error('Select a patient from the search results.');
             }
+            if (module === 'programs') v = programPayload(v);
+            if (['programs', 'exercises'].includes(module) && !isValidExerciseVideoUrl(v.video_url)) {
+                throw new Error('Please enter a valid HTTPS exercise video URL.');
+            }
+            if (module === 'bills' && !v.appointment_id) throw new Error('Select a completed appointment.');
             if (module === 'appointments') {
                 if (!unchangedAppointmentTime) {
                     const schedule = clinicScheduleForDate(v.visit_date);
@@ -132,7 +268,15 @@ export default function Records({ module, user }) {
                 body.append('receipt', receipt);
                 await api(path, { method, body });
             } else {
-                await api(path, { method, body: JSON.stringify(v) });
+                const result = await api(path, { method, body: JSON.stringify(v) });
+                if (module === 'programs') {
+                    setExerciseSaveNotice(result.exercise_reused
+                        ? 'Assignment saved using the existing exercise. Its library suggestions were preserved.'
+                        : 'Exercise assignment saved.');
+                }
+                if (module === 'patients' && !form.id && result.credentials) {
+                    showCredentials('Patient Registered Successfully', result.credentials);
+                }
             }
             setForm(null);
             refresh();
@@ -141,7 +285,59 @@ export default function Records({ module, user }) {
             setErr(e.message);
         }
         finally {
+            saveInFlight.current = false;
             setBusy(false);
+        }
+    }
+    function showCredentials(title, credentials) {
+        setCopyStatus('');
+        setIssuedCredentials({ title, ...credentials });
+    }
+    async function managePatientAccount() {
+        if (saveInFlight.current) return;
+        saveInFlight.current = true;
+        setBusy(true);
+        setErr('');
+        setAccountStatus('loading');
+        try {
+            const result = await api(`/records/patients/${form.id}/account`);
+            setAccountStatus(result.status);
+        } catch (error) {
+            setAccountStatus('unavailable');
+            setErr(error.message);
+        } finally {
+            saveInFlight.current = false;
+            setBusy(false);
+        }
+    }
+    async function issueCredentials() {
+        if (saveInFlight.current) return;
+        saveInFlight.current = true;
+        setBusy(true);
+        setErr('');
+        const replacement = accountStatus === 'pending';
+        const action = replacement ? 'activation-code' : 'account';
+        try {
+            const result = await api(`/records/patients/${form.id}/${action}`, { method: 'POST' });
+            setForm(null);
+            setAccountStatus(null);
+            showCredentials(replacement ? 'Activation Code Replaced' : 'Patient Account Created', result);
+        } catch (error) {
+            setErr(error.message);
+        } finally {
+            saveInFlight.current = false;
+            setBusy(false);
+        }
+    }
+    async function copyCredentials() {
+        const { username, temporaryPassword, activationCode } = issuedCredentials;
+        try {
+            await navigator.clipboard.writeText(
+                `Username: ${username}\nTemporary password: ${temporaryPassword}\nActivation code: ${activationCode}`
+            );
+            setCopyStatus('Login information copied.');
+        } catch {
+            setCopyStatus('Clipboard unavailable. Select and copy the login information above.');
         }
     }
     // Ask for confirmation before requesting record deletion.
@@ -249,16 +445,26 @@ export default function Records({ module, user }) {
         }
     }
     return <><Heading title={patient && module === 'appointments' ? 'My appointments' : m.title} description={`${records.length} records · ${patient ? 'Your clinic portal' : 'Clinic workspace'}`}>
-        {writable && <button className="btn" onClick={() => begin()}>＋ {patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'Add record'}</button>}
-    </Heading>{deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{cancelSuccess && <div className="notice" role="status">{cancelSuccess}</div>}{module === 'bills' && <div className="notice">Bills are generated from completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
+        {writable && <button className="btn" onClick={() => {
+            if (module === 'payments') { setPaymentNotice(''); setPaymentOpen(true); }
+            else begin();
+        }}>＋ {patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'Add record'}</button>}
+    </Heading>{paymentNotice && <p className="notice" role="status">{paymentNotice}</p>}{noteMessage && <p className="notice" role="status">{noteMessage}</p>}
+    {module === 'programs' && user.role === 'STAFF' && !writable && <StaffAccessNotice moduleName="exercise programs"
+        authorization="assignment" refreshAccess={refreshAccess}/>}
+    {noteLinksError && <div className="notice" role="alert">Treatment note links are unavailable. <button type="button" className="btn outline" onClick={refreshNoteLinks}>Retry links</button></div>}
+    {exerciseSaveNotice && module === 'programs' && <div className="notice" role="status">{exerciseSaveNotice}</div>}
+    {deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{cancelSuccess && <div className="notice" role="status">{cancelSuccess}</div>}{module === 'bills' && <div className="notice">Bills are generated from completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
         {patient ? 'New requests are pending until the clinic approves them.' : 'Use Edit to approve, decline, reschedule or complete appointments. Time conflicts are checked by the server.'}
     </div>}{module === 'appointments' && (!loading || deleteSuccess) && <Calendar
         rows={records}
         patients={refs.patients}
         services={refs.services}
-        open={setDetail}
+        open={openDetail}
         patient={patient}
-    />} {error && <div className="error">{error}</div>}{err && !form && <div className="error">{err}</div>}<section className="card">
+    />} {error && <div className="error" role="alert">{module === 'patients' ? <>
+        {patientLoadError}{' '}<button type="button" className="btn outline" onClick={refresh}>Retry</button>
+    </> : error}</div>}{err && !form && <div className="error">{err}</div>}<section className="card">
         <div className="toolbar">
             <input
                 aria-label="Search records"
@@ -311,11 +517,13 @@ export default function Records({ module, user }) {
                                     ? formatAppointmentTime(r[f.key])
                                     : module === 'patients' && f.key === 'birth_date'
                                         ? formatDateOfBirth(r[f.key])
-                                        : <Display field={f} value={r[f.key]} refs={refs} record={r}/>}
+                                        : (module === 'programs' && f.key === 'assigned_date') || f.key === 'video_url'
+                                            ? <ExerciseField module={module} field={f} record={r}/>
+                                            : <Display field={f} value={r[f.key]} refs={refs} record={r}/>}
                         </td>)}
                         <td>
                             <div className="actions">
-                                {module === 'patients' && !patient ? <Link className="btn outline" to={'/patients/' + r.id}>Profile</Link> : <button className="btn outline" onClick={() => setDetail(r)}>View</button>}
+                                {module === 'patients' && !patient ? <Link className="btn outline" to={'/patients/' + r.id}>Profile</Link> : <button className="btn outline" onClick={() => openDetail(r)}>View</button>}
                                 {editable && <button className="btn outline" onClick={() => begin(r)}>Edit</button>}
                                 {patient && module === 'appointments' && r.status === 'Pending' && <button
                                     type="button"
@@ -327,6 +535,7 @@ export default function Records({ module, user }) {
                                     }}
                                 >Cancel Appointment</button>}
                                 {deletable && <button type="button" className={confirmDeletion ? 'btn record-delete' : 'btn danger'} disabled={module === 'patients' && deleteBusy} onClick={() => del(r)}>Delete</button>}
+                                {module === 'appointments' && treatmentNoteAction(r)}
                                 {module === 'payments' && <button className="btn outline" onClick={() => {
         setDetail(r);
     }}>Receipt details</button>}
@@ -335,7 +544,9 @@ export default function Records({ module, user }) {
                     </tr>)}
                 </tbody>
             </table>
-            {!rows.length && <p className="empty">No matching records. {writable ? 'Use the add button to get started.' : ''}</p>}
+            {!rows.length && (module === 'patients'
+                ? !error && <p className="empty">{records.length ? 'No matching patients found.' : 'No registered patients available.'}</p>
+                : <p className="empty">No matching records. {writable ? 'Use the add button to get started.' : ''}</p>)}
         </div>}
     </section>{deleteTarget && <Modal
         title={deleteStep === 1
@@ -358,8 +569,8 @@ export default function Records({ module, user }) {
                     <strong>Appointment ID:</strong> #{deleteTarget.id}<br/>
                     <strong>Patient:</strong> {refs.patients?.find(row => String(row.id) === String(deleteTarget.patient_id))?.name || `#${deleteTarget.patient_id}`}<br/>
                     <strong>Service:</strong> {deleteTarget.service_name || refs.services?.find(row => String(row.id) === String(deleteTarget.service_id))?.name || `#${deleteTarget.service_id}`}<br/>
-                    <strong>Date:</strong> {deleteTarget.visit_date}<br/>
-                    <strong>Time:</strong> {String(deleteTarget.visit_time).slice(0, 5)}
+                    <strong>Date:</strong> {formatAppointmentDate(deleteTarget.visit_date)}<br/>
+                    <strong>Time:</strong> {formatAppointmentTime(deleteTarget.visit_time)}
                 </p>}
             </> : <p>{module === 'patients'
                 ? (removingByArchive
@@ -394,8 +605,26 @@ export default function Records({ module, user }) {
                 </button>
             </div>
         </div>
-    </Modal>}{form && <Modal title={form.id ? 'Edit record' : patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'New record'} close={() => setForm(null)}>
-        <form onSubmit={save}>
+    </Modal>}{form && <Modal title={accountStatus ? 'Patient Login Account' : form.id ? 'Edit record' : patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'New record'} close={() => {
+        if (busy && ['patients', 'programs', 'exercises'].includes(module)) return;
+        if (accountStatus) {
+            setAccountStatus(null);
+            setErr('');
+        } else setForm(null);
+    }}>
+        {accountStatus ? <>
+            {err && <p className="error" role="alert">{err}</p>}
+            {accountStatus === 'loading' && <p role="status">Checking account status…</p>}
+            {accountStatus === 'unlinked' && <p>Create a login account linked to this patient record.</p>}
+            {accountStatus === 'pending' && <p>Replacing the activation code invalidates the previous code.</p>}
+            {accountStatus === 'linked' && <p>This patient already has a login account.</p>}
+            <div className="formactions">
+                <button type="button" className="btn outline" disabled={busy} onClick={() => { setAccountStatus(null); setErr(''); }}>Back</button>
+                {['unlinked', 'pending'].includes(accountStatus) && <button type="button" className="btn" disabled={busy} onClick={issueCredentials}>
+                    {accountStatus === 'pending' ? 'Replace activation code' : 'Create linked account'}
+                </button>}
+            </div>
+        </> : <form onSubmit={save}>
             {err && <p className="error">{err}</p>}
             {module === 'appointments' && <section className="appointment-hours-panel" aria-label="Clinic Operating Hours">
                 <div className="appointment-hours-heading">
@@ -413,6 +642,7 @@ export default function Records({ module, user }) {
             </section>}
             <div className={module === 'appointments' ? 'formgrid appointment-formgrid' : 'formgrid'}>
                 {formFields.map(f => {
+        if (f.key === 'clinical_notes_access' && form.role !== 'STAFF') return null;
         if (module === 'appointments' && f.key === 'meeting_link' && form.visit_type !== 'Online') return null;
         if (module === 'expenses' && f.key === 'receipt_name') return <div key={f.key} className="field">
             <label htmlFor="expense-receipt">Receipt attachment</label>
@@ -420,85 +650,120 @@ export default function Records({ module, user }) {
             {form.receipt_name && !receipt && <small className="muted">{form.receipt_name}</small>}
         </div>;
         let options = f.type === 'ref' ? (refs[f.ref] || []) : [];
+        let value = form[f.key] ?? '';
+        const change = v => {
+            if (module === 'programs' && prescriptionKeys.includes(f.key)) prescriptionEdited.current = true;
+            setForm(old => ({ ...old, [f.key]: v }));
+        };
+        if (module === 'programs' && f.key === 'name') {
+            const choices = programNames.map(name => ({ id: 'name:' + name, name }));
+            if (savedProgramName && !programNames.some(name => normalizePatientSearch(name) === normalizePatientSearch(savedProgramName))) {
+                choices.push({ id: 'name:' + savedProgramName, name: savedProgramName, detail: 'Current saved name' });
+            }
+            const custom = form.use_custom_program_name;
+            return <div key={f.key}>
+                <SearchablePicker label="Program Name" placeholder="Search or select a program name..."
+                    required value={custom ? OTHERS_OPTION.id : 'name:' + value} selectedLabel={custom ? OTHERS_OPTION.name : value}
+                    items={choices} trailingOption={OTHERS_OPTION} search={filterExerciseProgramNames}
+                    onSelect={id => setForm(current => ({
+                        ...current,
+                        name: id === OTHERS_OPTION.id ? '' : id.slice(5),
+                        use_custom_program_name: id === OTHERS_OPTION.id,
+                    }))} disabled={busy}
+                    loading={programNamesLoading && !programNameData[exerciseProgramNamesPath]}
+                    error={programNamesError ? 'Unable to load program names. Please try again.' : undefined}
+                    empty="No program names available. Select Others to add a new program name."
+                    noMatches="No matching program names found. Select Others to add a new program name."/>
+                {programNamesError && !programNamesLoading && <button type="button" className="btn outline" onClick={retryProgramNames}>Retry program names</button>}
+                {custom && <div className="field">
+                    <label htmlFor="custom-program-name">Specify Program Name *</label>
+                    <input id="custom-program-name" required maxLength={255} placeholder="Enter a new program name..."
+                        value={form.custom_program_name ?? ''}
+                        onChange={event => setForm(current => ({ ...current, custom_program_name: event.target.value }))}/>
+                </div>}
+            </div>;
+        }
+        if (module === 'programs' && f.key === 'exercise_id') {
+            const choices = uniqueExercises(options);
+            const saved = editSnapshot.current;
+            const selected = options.find(item => String(item.id) === value);
+            const historic = saved?.custom_exercise_name && !saved.exercise_id;
+            if (historic) choices.push({ id: savedExerciseOption, name: saved.custom_exercise_name, detail: 'Current saved exercise' });
+            const custom = value === OTHERS_OPTION.id;
+            const matchingName = choices.some(item => item.id !== savedExerciseOption &&
+                normalizePatientSearch(item.name) === normalizePatientSearch(form.custom_exercise_name));
+            const setCustomField = event => {
+                const { name, value } = event.target;
+                setForm(current => ({ ...current, [name]: value }));
+            };
+            return <div key={f.key}>
+                <SearchablePicker label="Exercise" placeholder="Search or select an exercise..." required
+                    value={value}
+                    selectedLabel={custom ? OTHERS_OPTION.name : selected?.name || (form.id && value && String(saved?.exercise_id ?? savedExerciseOption) === value && (saved?.exercise_name || saved?.custom_exercise_name)) || ''}
+                    items={choices} trailingOption={OTHERS_OPTION} search={filterExerciseOptions} onSelect={chooseExercise}
+                    disabled={busy} readOnly={!exerciseLibraryAvailable}
+                    helper={exerciseLibraryAvailable ? undefined : 'Exercise Library view access is required to select an exercise.'}
+                    loading={exerciseLibraryAvailable && loading}
+                    error={exerciseLibraryAvailable && error ? 'Unable to load exercises. Please try again.' : undefined}
+                    empty="No exercises available. Select Others to add a new exercise."
+                    noMatches="No matching exercises found. Select Others to add a new exercise."/>
+                {custom && <div className="field">
+                    <label htmlFor="custom-exercise-name">Specify Exercise Name *</label>
+                    <input id="custom-exercise-name" name="custom_exercise_name" required maxLength={255}
+                        placeholder="Enter a new exercise name..."
+                        value={form.custom_exercise_name} onChange={setCustomField}/>
+                    {matchingName ? <small className="muted">The existing exercise will be used and its library suggestions will stay the same.</small>
+                        : !canAddToExerciseLibrary ? <small className="muted">Exercise Library edit access is required to add a new exercise.</small> : <>
+                            <small className="muted">This exercise and its reusable details will be added to the Exercise Library after saving.</small>
+                            <label htmlFor="custom-exercise-category">Category *</label>
+                            <input id="custom-exercise-category" name="custom_exercise_category" required maxLength={255}
+                                value={form.custom_exercise_category} onChange={setCustomField}/>
+                            <label htmlFor="custom-exercise-instructions">Reusable exercise instructions</label>
+                            <textarea id="custom-exercise-instructions" name="custom_exercise_instructions" required
+                                value={form.custom_exercise_instructions} onChange={setCustomField}/>
+                        </>}
+                </div>}
+            </div>;
+        }
+        if (['exercises', 'programs'].includes(module) && f.key === 'video_url') {
+            return <div className="field" key={f.key}>
+                <label htmlFor={f.key}>{f.label}</label>
+                <input type="url" id={f.key} value={value} onChange={event => change(event.target.value)}
+                    placeholder="Paste a YouTube exercise guide URL..."/>
+                <small className="muted">Add a video demonstrating how to perform this exercise.</small>
+                {value.trim() && <ExerciseVideo url={value} label="Preview Video" empty={null}/>}
+            </div>;
+        }
         if (f.ref === 'patients') {
             const originalPatientId = records.find(row => row.id === form.id)?.[f.key];
-            options = options.filter(row => !row.archived_at || String(row.id) === String(originalPatientId));
+            const patients = options.filter(row => !row.archived_at || String(row.id) === String(originalPatientId));
+            const patientLocked = module === 'appointments' && form.id &&
+                noteLinks[noteLinksPath]?.some(note => String(note.appointment_id) === String(form.id));
+            return <PatientPicker key={f.key} label={f.label} value={value} patients={patients}
+                loading={loading && !data['/records/patients']}
+                error={error || (!loading && !canView(user, 'patients'))}
+                disabled={busy} readOnly={patientLocked} required={f.required} allowNone={!f.required} onSelect={change}/>;
         }
-        if (module === 'bills' && f.key === 'appointment_id')
-            options = options.filter(a => a.status === 'Completed');
-        if (module === 'payments' && f.key === 'bill_id')
-            options = options.filter(b => Number(b.balance) > 0);
-        let value = form[f.key] ?? '';
-        const change = v => setForm(old => ({ ...old, [f.key]: v }));
-        const searchablePatient = module === 'appointments' && !patient && !form.id && f.key === 'patient_id';
+        if (module === 'bills' && f.key === 'appointment_id') {
+            const choices = options.filter(row => row.status === 'Completed').map(row => {
+                const linkedPatient = refs.patients?.find(item => String(item.id) === String(row.patient_id));
+                const name = linkedPatient?.name || (row.patient_id ? 'Patient #' + row.patient_id : 'Patient unavailable');
+                const detail = '#' + row.id + ' · ' + formatAppointmentDate(row.visit_date) + (row.service_name ? ' · ' + row.service_name : '');
+                return { id: row.id, name, detail };
+            });
+            const selected = choices.find(row => String(row.id) === String(value));
+            return <SearchablePicker key={f.key} label={f.label} required={f.required}
+                placeholder="Search patient name or appointment number..."
+                value={String(value)} selectedLabel={selected ? selected.name + ' · ' + selected.detail : ''}
+                items={choices} search={filterPatientReferences} onSelect={change} disabled={busy}
+                loading={loading && !data['/records/' + f.ref]}
+                error={error ? (canView(user, 'patients') ? patientLoadError : 'Unable to load appointments. Please try again.') : undefined}
+                empty="No completed appointments available." noMatches="No matching appointments found."/>;
+        }
+
         return <div key={f.key} className={'field ' + (f.type === 'textarea' ? 'wide' : '')}>
                         <label htmlFor={f.key}>{f.label}{f.required ? ' *' : ''}</label>
-                        {searchablePatient ? <div className="patient-search">
-                            <input
-                                id={f.key}
-                                type="search"
-                                role="combobox"
-                                aria-autocomplete="list"
-                                aria-expanded={patientResultsOpen}
-                                aria-controls="appointment-patient-results"
-                                aria-activedescendant={activePatientIndex >= 0 && patientMatches[activePatientIndex] ? `patient-option-${patientMatches[activePatientIndex].id}` : undefined}
-                                autoComplete="off"
-                                placeholder="Search patient by name..."
-                                required={f.required}
-                                value={patientSearch}
-                                onFocus={() => setPatientResultsOpen(true)}
-                                onBlur={() => {
-                                    setPatientResultsOpen(false);
-                                    setActivePatientIndex(-1);
-                                }}
-                                onKeyDown={e => {
-                                    if (e.key === 'ArrowDown' && patientMatches.length) {
-                                        e.preventDefault();
-                                        setPatientResultsOpen(true);
-                                        setActivePatientIndex(index => Math.min(index + 1, patientMatches.length - 1));
-                                    } else if (e.key === 'ArrowUp' && patientMatches.length) {
-                                        e.preventDefault();
-                                        setActivePatientIndex(index => Math.max(index - 1, 0));
-                                    } else if (e.key === 'Enter' && patientResultsOpen && patientMatches.length) {
-                                        e.preventDefault();
-                                        const selected = patientMatches[Math.max(activePatientIndex, 0)];
-                                        change(String(selected.id));
-                                        setPatientSearch(selected.name);
-                                        setPatientResultsOpen(false);
-                                        setActivePatientIndex(-1);
-                                    } else if (e.key === 'Escape') {
-                                        setPatientResultsOpen(false);
-                                        setActivePatientIndex(-1);
-                                    }
-                                }}
-                                onChange={e => {
-                                    setPatientSearch(e.target.value);
-                                    setPatientResultsOpen(true);
-                                    setActivePatientIndex(-1);
-                                    change('');
-                                }}
-                            />
-                            {patientResultsOpen && <div id="appointment-patient-results" className="patient-search-results" role="listbox">
-                                {patientMatches.length
-                                    ? patientMatches.map((item, index) => <button
-                                        key={item.id}
-                                        type="button"
-                                        id={`patient-option-${item.id}`}
-                                        className={'patient-search-option' + (activePatientIndex === index ? ' active' : '')}
-                                        role="option"
-                                        aria-selected={String(form.patient_id) === String(item.id)}
-                                        onMouseDown={e => e.preventDefault()}
-                                        onClick={() => {
-                                            change(String(item.id));
-                                            setPatientSearch(item.name);
-                                            setPatientResultsOpen(false);
-                                            setActivePatientIndex(-1);
-                                        }}
-                                        onMouseEnter={() => setActivePatientIndex(index)}
-                                    >{item.name}</button>)
-                                    : <div className="patient-search-empty" role="status">No matching patients found</div>}
-                            </div>}
-                        </div> : module === 'appointments' && f.key === 'service_id' ? <select id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}>
+                        {module === 'appointments' && f.key === 'service_id' ? <select id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}>
                             <option value="">Select a service</option>
                             {serviceNames.map(name => <option key={name} value={name}>{name}</option>)}
                             {value && !serviceNames.includes(value) && <option value={value}>{value}</option>}
@@ -522,16 +787,18 @@ export default function Records({ module, user }) {
                                 id={f.key}
                                 required={f.required}
                                 disabled={!form.visit_date || (appointmentSchedule.closed && !unchangedAppointmentTime)}
-                                value={isClinicAppointmentTime(form.visit_date, value) ? String(value).slice(0, 5) : value}
+                                value={value}
                                 onChange={e => change(e.target.value)}
                             >
                                 <option value="">Select appointment time.</option>
                                 {unchangedAppointmentTime && !isClinicAppointmentTime(form.visit_date, value)
-                                    && <option value={value}>{value} (current appointment)</option>}
+                                    && <option value={value}>{formatAppointmentTime(value)} (Current appointment)</option>}
                                 {appointmentSchedule.times.map(time => <option key={time.value} value={time.value}>{time.label}</option>)}
                             </select>
-                            <small className="appointment-time-feedback" role={appointmentSchedule.closed ? 'status' : undefined}>
-                                {appointmentSchedule.closed
+                            <small className="appointment-time-feedback" role="status">
+                                {unchangedAppointmentTime && !isClinicAppointmentTime(form.visit_date, value)
+                                    ? 'The current appointment is outside clinic hours. You can keep it when editing other details.'
+                                    : appointmentSchedule.closed
                                     ? 'The clinic is closed on Sundays. Please select another appointment date.'
                                     : ''}
                             </small>
@@ -539,8 +806,8 @@ export default function Records({ module, user }) {
                             <option value="">Select…</option>
                             {options.map(o => <option key={o.id} value={o.id}>
                                 {o.name || (f.key === 'appointment_id' && o.service_name
-                                    ? `${o.visit_date} · ${o.service_name} #${o.id}`
-                                    : `${o.visit_date || o.bill_date || ''} #${o.id}${o.balance != null ? ' · ' + money(o.balance) + ' balance' : ''}`)}
+                                    ? `${formatAppointmentDate(o.visit_date)} · ${o.service_name} #${o.id}`
+                                    : `${o.visit_date ? formatAppointmentDate(o.visit_date) : o.bill_date || ''} #${o.id}${o.balance != null ? ' · ' + money(o.balance) + ' balance' : ''}`)}
                             </option>)}
                         </select> : f.type === 'select' ? <select
                             id={f.key}
@@ -557,6 +824,9 @@ export default function Records({ module, user }) {
                             id={f.key}
                             type={f.type}
                             required={f.required || f.key === 'password' && !form.id}
+                            placeholder={f.key === 'suggested_duration' ? 'e.g. 10 seconds per side'
+                                : f.key === 'suggested_frequency' ? 'e.g. Once daily' : undefined}
+                            maxLength={module === 'programs' && f.key === 'repetitions' ? 100 : undefined}
                             min={f.type === 'number' ? 0 : undefined}
                             step={f.type === 'number' ? '0.01' : undefined}
                             value={f.type === 'time' ? String(value).slice(0, 5) : value}
@@ -577,15 +847,47 @@ export default function Records({ module, user }) {
                         />}
                     </div>;
     })}
+                {module === 'patients' && !form.id && <>
+                    <label className="field wide">
+                        Username
+                        <input readOnly value={form.name.trim().replace(/\s+/g, ' ')} />
+                    </label>
+                    <div className="field wide">
+                        <label htmlFor="patient-initial-password">Temporary password</label>
+                        <input id="patient-initial-password" readOnly value="123456" aria-describedby="patient-temporary-password" />
+                        <small className="muted" id="patient-temporary-password">The patient must create a new password upon their first login.</small>
+                    </div>
+                </>}
             </div>
             {module === 'appointments' && <p className="muted">Appointments use existing service records and rates. Add or update rates in Services and rates; creating an appointment does not set a price.</p>}
             <div className="formactions">
-                <button type="button" className="btn outline" onClick={() => setForm(null)}>Cancel</button>
+                {module === 'patients' && form.id && writable && <button type="button" className="btn outline" onClick={managePatientAccount} disabled={busy}>Manage patient account</button>}
+                <button type="button" className="btn outline" disabled={['patients', 'programs', 'exercises'].includes(module) && busy} onClick={() => setForm(null)}>Cancel</button>
                 <button className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save record'}</button>
             </div>
-        </form>
-    </Modal>}{detail && <Modal title={`${m.title} · #${detail.id}`} close={() => setDetail(null)}>
-        {[...m.fields.filter(f => f.key !== 'password'), ...(module === 'bills' ? [{ key: 'paid', label: 'Paid', type: 'number' }, { key: 'balance', label: 'Balance', type: 'number' }, statusField] : [])].map(f => <div className="listrow" key={f.key}>
+        </form>}
+    </Modal>}{issuedCredentials && <Modal title={issuedCredentials.title} close={() => setIssuedCredentials(null)}>
+        {issuedCredentials.title === 'Patient Registered Successfully' && <p>The patient record and linked login account have been created.</p>}
+        <h3>Patient Login Credentials</h3>
+        <p><strong>Username</strong> {issuedCredentials.username}<br />
+            <strong>Temporary password</strong> {issuedCredentials.temporaryPassword}<br />
+            <strong>Activation code</strong> <code style={{ overflowWrap: 'anywhere' }}>{issuedCredentials.activationCode}</code><br />
+            <strong>Account role</strong> Patient</p>
+        <p className="muted">Share this information privately. The code expires in 24 hours. The patient must verify it and create a personal password on first login.</p>
+        {copyStatus && <p role="status">{copyStatus}</p>}
+        <div className="formactions">
+            <button type="button" className="btn outline" onClick={copyCredentials}>Copy login information</button>
+            <button type="button" className="btn" onClick={() => setIssuedCredentials(null)}>Done</button>
+        </div>
+    </Modal>}{paymentOpen && <RecordPayment close={() => setPaymentOpen(false)} onSaved={() => {
+        setPaymentOpen(false);
+        setPaymentNotice('Payment recorded successfully.');
+        refresh();
+    }}/>}{detail && <Modal title={`${m.title} · #${detail.id}`} close={() => setDetail(null)}>
+        {patientAppointments && syncError && <p className="error" role="alert">{syncError}</p>}
+        {[...(module === 'programs' ? exerciseDetailFields(m.fields, detail) : m.fields)
+            .filter(f => f.key !== 'password' && !((patientAppointments || (patient && module === 'programs')) && f.key === 'patient_id')
+                && !(patientAppointments && f.key === 'meeting_link')), ...(module === 'bills' ? [{ key: 'paid', label: 'Paid', type: 'number' }, { key: 'balance', label: 'Balance', type: 'number' }, statusField] : [])].map(f => <div className="listrow" key={f.key}>
             <span className="muted">{f.label}</span>
             <span style={{ maxWidth: '65%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                 {module === 'appointments' && f.key === 'visit_date'
@@ -596,9 +898,17 @@ export default function Records({ module, user }) {
                             ? formatDateOfBirth(detail.birth_date)
                             : module === 'patients' && f.key === 'consent_date'
                                 ? formatConsentDate(detail.consent_date)
-                                : <Display field={f} value={detail[f.key]} refs={refs} record={detail}/>}
+                                : (module === 'programs' && f.key === 'assigned_date') || f.key === 'video_url'
+                                    ? <ExerciseField module={module} field={f} record={detail}/>
+                                    : <Display field={f} value={detail[f.key]} refs={refs} record={detail}/>}
             </span>
         </div>)}
+        {patientAppointments && <MeetingLink appointment={detail}/>}
+        {module === 'appointments' && treatmentNoteAction(detail)}
+        {module === 'payments' && refs.bills?.find(bill => bill.id === detail.bill_id)?.status && <div className="listrow">
+            <span className="muted">Current bill status</span>
+            <Status value={refs.bills.find(bill => bill.id === detail.bill_id).status}/>
+        </div>}
         {module === 'payments' && <div className="receipt-block">
             <h2>Spine &amp; Motion Physiotherapy</h2>
             <p>Payment acknowledgement #{detail.id}</p>
@@ -607,14 +917,16 @@ export default function Records({ module, user }) {
         </div>}
         {module === 'expenses' && detail.has_receipt && <a className="btn outline"
             href={`/api/records/expenses/${detail.id}/receipt`} download>Download receipt</a>}
-    </Modal>}{module === 'reminders' && owner && <section className="card">
+    </Modal>}{noteDialog && <TreatmentNoteDialog {...noteDialog} user={user} canEdit={canWriteTreatmentNotes} close={() => setNoteDialog(null)}
+        onSaved={message => { setNoteDialog(null); setNoteMessage(message); refreshNoteLinks(); }}/>}
+    {module === 'reminders' && owner && <section className="card">
         <div className="pagehead">
             <h2>Email reminder delivery</h2>
             <button type="button" className="btn outline" onClick={refresh} disabled={loading}>Refresh deliveries</button>
         </div>
         {(data['/reminders/deliveries'] || []).map(delivery => <div className="listrow" key={delivery.id}>
             <div><b>Appointment #{delivery.appointment_id}</b>
-                <p className="muted">{delivery.detail || delivery.attempted_at || delivery.scheduled_for}</p></div>
+                <p className="muted">{delivery.detail || formatAppointmentInstant(delivery.attempted_at || delivery.scheduled_for)}</p></div>
             <Status value={delivery.status}/>
             {delivery.status === 'Failed' && <button className="btn outline"
                 onClick={() => retryReminder(delivery.id)}>Retry</button>}

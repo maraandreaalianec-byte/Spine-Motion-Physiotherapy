@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ClinicAppointmentTest {
     private static final String ACTOR_QUERY =
-        "SELECT id,username,name,role,patient_id,active FROM users WHERE id=?";
+        "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
     private static final String SERVICE_QUERY = "SELECT id,name FROM services WHERE id=?";
 
     @Test
@@ -114,18 +114,21 @@ class ClinicAppointmentTest {
     }
 
     @Test
-    void onlineMeetingLinksRequireHttpOrHttpsAndInClinicLinksAreDiscarded() throws Exception {
+    void onlineMeetingLinksRequireSafeHttpsAndInClinicLinksAreDiscarded() throws Exception {
         var onlineDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
         var online = appointment("42", "2026-11-30", "18:00", "Online", "https://meet.google.com/abc-defg-hij");
         api(onlineDatabase).create("appointments", online, request(onlineDatabase));
         assertEquals("https://meet.google.com/abc-defg-hij", insertedValue(onlineDatabase, "meeting_link"));
 
-        var invalidDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
-        var invalid = appointment("42", "2026-11-30", "18:00", "Online", "ftp://meet.example.com/room");
-        var rejected = assertThrows(ResponseStatusException.class,
-            () -> api(invalidDatabase).create("appointments", invalid, request(invalidDatabase)));
-        assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
-        assertEquals(0, invalidDatabase.preparedInsertCount);
+        for (String unsafeLink : List.of("ftp://meet.example.com/room", "http://meet.example.com/room",
+                "javascript:alert(1)", "https://staff@meet.example.com/room", "https://meet.example.com:70000/room")) {
+            var invalidDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
+            var invalid = appointment("42", "2026-11-30", "18:00", "Online", unsafeLink);
+            var rejected = assertThrows(ResponseStatusException.class,
+                () -> api(invalidDatabase).create("appointments", invalid, request(invalidDatabase)));
+            assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
+            assertEquals(0, invalidDatabase.preparedInsertCount);
+        }
 
         var clinicDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
         var inClinic = appointment("42", "2026-11-30", "18:00", "In clinic", "https://meet.example.com/unused");
@@ -144,6 +147,42 @@ class ClinicAppointmentTest {
         assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
         assertTrue(Objects.requireNonNull(rejected.getReason()).contains("Add the online consultation link"));
         assertEquals(0, database.preparedInsertCount);
+    }
+
+    @Test
+    void staffCanReplaceAndClearAnOnlineLinkWithoutChangingALegacySchedule() throws Exception {
+        var database = new AppointmentJdbcTemplate("STAFF", "edit");
+        database.existingAppointment = Map.of(
+            "id", 100L, "patient_id", 3L, "service_id", 42L,
+            "visit_date", LocalDate.of(2026, 11, 30), "visit_time", LocalTime.of(17, 30),
+            "status", "Scheduled", "visit_type", "Online", "meeting_link", "https://meet.google.com/abc-defg-hij");
+        for (String link : List.of(" https://zoom.us/j/123456 ", "")) {
+            database.updateCalls.clear();
+            api(database).edit("appointments", 100L, Map.of("meeting_link", link), request(database));
+            var update = database.updateCalls.stream().filter(call -> call.sql.startsWith("UPDATE \"appointments\""))
+                .findFirst().orElseThrow();
+            assertEquals("UPDATE \"appointments\" SET \"meeting_link\"=? WHERE id=?", update.sql);
+            assertEquals(100L, update.arguments[1]);
+            assertEquals(link.isBlank() ? null : link.trim(), updatedValue(update, "meeting_link"));
+            assertEquals(0, database.preparedInsertCount);
+        }
+    }
+
+    @Test
+    void appointmentSyncUsesOnlyTheAuthenticatedPatientAndAvoidsRepeatReadAudits() throws Exception {
+        var database = new AppointmentJdbcTemplate("PATIENT", "edit");
+        database.user.put("patient_id", 3L);
+        database.appointmentRows = List.of(Map.of("id", 100L, "patient_id", 3L,
+            "visit_date", "2026-11-30", "meeting_link", "https://zoom.us/j/123456"));
+        var rows = api(database).syncPatientAppointments(request(database));
+        assertEquals(database.appointmentRows, rows);
+        assertTrue(database.lastReadQuery.contains("WHERE a.patient_id=?"));
+        assertEquals(3L, database.lastReadPatient);
+        assertTrue(database.updateCalls.isEmpty());
+
+        var staff = new AppointmentJdbcTemplate("STAFF", "edit");
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+            () -> api(staff).syncPatientAppointments(request(staff))).getStatusCode());
     }
 
     @Test
@@ -524,6 +563,7 @@ class ClinicAppointmentTest {
         private int preparedInsertCount;
         private String preparedSql;
         private String lastReadQuery;
+        private Object lastReadPatient;
         private final List<UpdateCall> updateCalls = new ArrayList<>();
         private final Map<Integer, Object> preparedValues = new LinkedHashMap<>();
 
@@ -570,8 +610,9 @@ class ClinicAppointmentTest {
             if ("SELECT * FROM \"appointments\" WHERE id=? FOR UPDATE".equals(sql)) {
                 return existingAppointment == null ? List.of() : List.of(existingAppointment);
             }
-            if (sql.startsWith("SELECT a.*,s.name AS service_name FROM appointments a JOIN services s ON s.id=a.service_id")) {
+            if (sql.startsWith("SELECT a.id,a.patient_id,a.service_id,") && sql.contains("FROM appointments a JOIN services s")) {
                 lastReadQuery = sql;
+                lastReadPatient = args == null || args.length == 0 ? null : args[0];
                 return appointmentRows;
             }
             if (SERVICE_QUERY.equals(sql)) {

@@ -225,10 +225,16 @@ CREATE TABLE IF NOT EXISTS audit_log (
 -- Do not reset existing credentials or account state.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_attempts INT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS activation_code_hash BYTEA;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS activation_expires_at TIMESTAMPTZ;
 
 -- Prevent two patient login accounts from referencing the same patient profile.
 -- Existing duplicates must be reviewed manually; no records are deleted by initialization.
 CREATE UNIQUE INDEX IF NOT EXISTS users_username_key ON users(username);
+-- Preserve existing spellings. Any historical case-only collisions need review before upgrading.
+CREATE UNIQUE INDEX IF NOT EXISTS users_username_ignore_case ON users(lower(username));
 CREATE UNIQUE INDEX IF NOT EXISTS users_unique_patient_account
 ON users(patient_id);
 

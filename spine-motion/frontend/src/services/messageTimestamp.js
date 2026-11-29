@@ -14,8 +14,8 @@ export function formatMessageTimestamp(value) {
 
     const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: CLINIC_TIME_ZONE,
-        month: 'short',
-        day: '2-digit',
+        month: 'long',
+        day: 'numeric',
         year: 'numeric',
         hour: 'numeric',
         minute: '2-digit',

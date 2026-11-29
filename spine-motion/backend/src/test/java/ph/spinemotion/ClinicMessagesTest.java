@@ -20,22 +20,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ClinicMessagesTest {
     private static final String ACTOR_QUERY =
-        "SELECT id,username,name,role,patient_id,active FROM users WHERE id=?";
-    private static final String MESSAGE_QUERY = """
-        SELECT m.id,m.patient_id,m.message,m.sender,
-               m.created_at AT TIME ZONE 'UTC' AS created_at,
-               m.delivered_at,m.seen_at,
-               CASE WHEN (SELECT role FROM users WHERE username=m.sender)='PATIENT'
-                    THEN 'PATIENT' ELSE 'CLINIC' END AS sender_side
-        FROM messages m
-         ORDER BY id DESC""";
-
+        "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
     @Test
     void messagesExposeStoredUtcValuesAndSenderSide() throws Exception {
         var database = new MessagesJdbcTemplate("OWNER", null);
 
         assertEquals(List.of(), api(database).records("messages", request()));
-        assertEquals(MESSAGE_QUERY, database.messageQuery);
+        assertTrue(database.messageQuery.contains("m.created_at AT TIME ZONE 'UTC' AS created_at"));
+        assertTrue(database.messageQuery.contains("m.sender_side"));
+        assertTrue(database.messageQuery.contains("CASE WHEN m.deleted_at IS NULL THEN m.message"));
+        assertTrue(database.messageQuery.contains("COALESCE(m.sender_id=?,false) AS owned"));
+        assertTrue(database.messageQuery.contains("p.archived_at IS NULL"));
+        assertTrue(database.messageQuery.contains("h.user_id=? AND h.message_id=m.id"));
+        assertEquals(List.of(9L, 9L), database.queryArguments);
     }
 
     @Test
@@ -44,8 +41,8 @@ class ClinicMessagesTest {
 
         assertEquals(List.of(), api(database).syncMessages(999L, request()));
 
-        assertTrue(database.messageQuery.endsWith("WHERE m.patient_id=? ORDER BY m.id"));
-        assertEquals(List.of(42L), database.queryArguments);
+        assertTrue(database.messageQuery.endsWith("AND m.patient_id=? ORDER BY m.id"));
+        assertEquals(List.of(9L, 9L, 42L), database.queryArguments);
         assertTrue(database.updates.isEmpty());
     }
 
@@ -58,17 +55,22 @@ class ClinicMessagesTest {
             api.markMessagesDelivered(Map.of("message_ids", List.of(10L, 11L)), request()));
         var delivered = database.updates.get(0);
         assertTrue(delivered.sql.contains("delivered_at=COALESCE(m.delivered_at,CURRENT_TIMESTAMP)"));
-        assertTrue(delivered.sql.contains("END=? AND m.patient_id=?"));
+        assertTrue(delivered.sql.contains("m.sender_side=? AND m.deleted_at IS NULL"));
+        assertTrue(delivered.sql.contains("p.archived_at IS NULL"));
+        assertTrue(delivered.sql.contains("h.user_id=? AND h.message_id=m.id"));
+        assertTrue(delivered.sql.contains("AND m.patient_id=?"));
         assertTrue(delivered.sql.endsWith("AND m.delivered_at IS NULL"));
-        assertArrayEquals(new Object[]{10L, 11L, "CLINIC", 42L}, delivered.arguments);
+        assertArrayEquals(new Object[]{10L, 11L, "CLINIC", 9L, 42L}, delivered.arguments);
 
         assertEquals(Map.of("updated", 2),
             api.markMessagesSeen(Map.of("message_ids", List.of(10L, 11L)), request()));
         var seen = database.updates.get(1);
         assertTrue(seen.sql.contains("seen_at=COALESCE(m.seen_at,CURRENT_TIMESTAMP)"));
-        assertTrue(seen.sql.contains("END=? AND m.patient_id=?"));
+        assertTrue(seen.sql.contains("m.sender_side=?"));
+        assertTrue(seen.sql.contains("AND m.patient_id=?"));
+        assertTrue(seen.sql.contains("h.user_id=? AND h.message_id=m.id"));
         assertTrue(seen.sql.endsWith("AND (m.delivered_at IS NULL OR m.seen_at IS NULL)"));
-        assertArrayEquals(new Object[]{10L, 11L, "CLINIC", 42L}, seen.arguments);
+        assertArrayEquals(new Object[]{10L, 11L, "CLINIC", 9L, 42L}, seen.arguments);
     }
 
     @Test
@@ -79,9 +81,9 @@ class ClinicMessagesTest {
             Map.of("message_ids", List.of(20L)), request()));
 
         var update = database.updates.get(0);
-        assertTrue(update.sql.contains("END=?"));
+        assertTrue(update.sql.contains("m.sender_side=?"));
         assertTrue(update.sql.endsWith("AND m.delivered_at IS NULL"));
-        assertArrayEquals(new Object[]{20L, "PATIENT"}, update.arguments);
+        assertArrayEquals(new Object[]{20L, "PATIENT", 9L}, update.arguments);
     }
 
     @Test
@@ -133,7 +135,7 @@ class ClinicMessagesTest {
         public List<Map<String, @Nullable Object>> queryForList(
                 @NonNull String sql, @Nullable Object @Nullable ... args) {
             if (ACTOR_QUERY.equals(sql)) return List.of(user);
-            if (sql.startsWith("SELECT m.id,m.patient_id,m.message,m.sender,")) {
+            if (sql.startsWith("SELECT m.id,m.patient_id,")) {
                 messageQuery = sql;
                 queryArguments = args == null ? List.of() : List.of(args);
                 return List.of();
@@ -144,7 +146,7 @@ class ClinicMessagesTest {
         @Override
         @NonNull
         public List<Map<String, @Nullable Object>> queryForList(@NonNull String sql) {
-            if (sql.startsWith("SELECT m.id,m.patient_id,m.message,m.sender,")) {
+            if (sql.startsWith("SELECT m.id,m.patient_id,")) {
                 messageQuery = sql;
                 queryArguments = List.of();
                 return List.of();

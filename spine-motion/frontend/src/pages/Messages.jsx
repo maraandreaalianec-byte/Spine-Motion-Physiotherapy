@@ -2,8 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { canWrite } from '../services/permissions';
 import { formatMessageTimestamp } from '../services/messageTimestamp';
-import { isIncomingMessage, mergeMessageUpdates, messageStatus } from '../services/messageStatus';
-import { Heading, useData } from '../components/Common';
+import { isIncomingMessage, messageStatus } from '../services/messageStatus';
+import { Heading, Modal } from '../components/Common';
+import PatientPicker from '../components/PatientPicker';
+import { filterPatients } from '../services/patientSearch';
+
+const emptyWorkspace = { patients: [], messages: [], pending_delivery_ids: [] };
+const deletedPlaceholder = 'This message was deleted.';
 
 async function acknowledgeMessages(endpoint, ids) {
     for (let index = 0; index < ids.length; index += 100) {
@@ -14,71 +19,160 @@ async function acknowledgeMessages(endpoint, ids) {
     }
 }
 
+function Actions({ label, open, toggle, close, children }) {
+    const button = useRef(null);
+    return <div className="message-actions"
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); }}
+        onKeyDown={event => {
+            if (open && event.key === 'Escape') {
+                event.stopPropagation();
+                close();
+                button.current?.focus();
+            }
+        }}>
+        <button type="button" className="btn outline message-actions-toggle" aria-label={label}
+            aria-expanded={open} onClick={toggle} ref={button}>?</button>
+        {open && <div className="message-actions-options" role="group" aria-label={label}>{children}</div>}
+    </div>;
+}
+
+function TrashIcon() {
+    return <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor"
+        strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+        <path d="M3.5 5.5h13m-9-2h5m-7.5 2 1 11h8l1-11M8 8.5v5m4-5v5"/>
+    </svg>;
+}
+
+function DeletionDialog({ operation, change, close, submit, busy, error }) {
+    const conversation = operation.kind === 'conversation';
+    const final = operation.step === 2;
+    const title = conversation
+        ? (final ? 'Confirm Conversation Deletion' : 'Delete Conversation?')
+        : (final ? 'Confirm Message Deletion' : 'Delete Message?');
+    const description = conversation
+        ? (final ? 'This conversation will be removed from your messages. Are you sure you want to proceed?'
+            : 'Are you sure you want to delete this conversation?')
+        : (final ? (operation.scope === 'everyone'
+            ? 'This message will be replaced with a deleted message notice for everyone.'
+            : 'This message will be removed from your view only.')
+            : 'Are you sure you want to delete this message?');
+    return <Modal title={title} close={close}>
+        <p>{description}</p>
+        {!final && operation.allowEveryone && <fieldset className="message-deletion-options">
+            <legend>Delete message from</legend>
+            <label><input type="radio" name="message-scope" checked={operation.scope === 'me'}
+                onChange={() => change({ ...operation, scope: 'me' })}/> Delete for Me</label>
+            <label><input type="radio" name="message-scope" checked={operation.scope === 'everyone'}
+                onChange={() => change({ ...operation, scope: 'everyone' })}/> Delete for Everyone</label>
+        </fieldset>}
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="formactions">
+            <button type="button" className="btn outline" onClick={close} disabled={busy}>Cancel</button>
+            <button type="button" className="btn danger" disabled={busy}
+                onClick={final ? submit : () => change({ ...operation, step: 2 })}>
+                {busy ? 'Deleting?' : final ? 'Confirm Delete' : 'Delete'}
+            </button>
+        </div>
+    </Modal>;
+}
+
 export default function Messages({ user }) {
     const writable = canWrite(user, 'messages');
     const patient = user.role === 'PATIENT';
-    const paths = ['/records/patients', '/records/messages'];
-    if (!patient) paths.push('/records/patients/archived-references');
-    const { data, error, loading, refresh } = useData(paths);
-    const [syncedMessages, setSyncedMessages] = useState([]);
-    const messages = mergeMessageUpdates(data['/records/messages'] || [], syncedMessages);
-    const messagePatientIds = new Set(messages.map(message => String(message.patient_id)));
-    const archivedThreads = (data['/records/patients/archived-references'] || [])
-        .filter(row => messagePatientIds.has(String(row.id)));
-    const patientRecords = [...(data['/records/patients'] || []), ...archivedThreads];
-    const patients = [...new Map(patientRecords.map(row => [String(row.id), row])).values()];
-    const [selected, setSelected] = useState(''), [query, setQuery] = useState(''), [text, setText] = useState(''), [err, setErr] = useState(''), [syncErr, setSyncErr] = useState(''), [busy, setBusy] = useState(false), [foreground, setForeground] = useState(document.visibilityState === 'visible' && document.hasFocus());
-    const threadRef = useRef(null), deliveredAckRef = useRef(new Set()), seenAckRef = useRef(new Set());
-    const pid = patient ? user.patient_id : selected || patients[0]?.id;
-    const selectedPatient = patients.find(row => String(row.id) === String(pid));
-    const archived = Boolean(selectedPatient?.archived_at);
-    const thread = messages.filter(m => String(m.patient_id) === String(pid)).sort((a, b) => a.id - b.id);
+    const [workspace, setWorkspace] = useState(emptyWorkspace);
+    const [selected, setSelected] = useState('');
+    const [revision, setRevision] = useState(0);
+    const [loading, setLoading] = useState(true);
+    const [text, setText] = useState('');
+    const [err, setErr] = useState('');
+    const [syncErr, setSyncErr] = useState('');
+    const [notice, setNotice] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [foreground, setForeground] = useState(document.visibilityState === 'visible' && document.hasFocus());
+    const [openMenu, setOpenMenu] = useState(null);
+    const [operation, setOperation] = useState(null);
+    const [operationError, setOperationError] = useState('');
+    const threadRef = useRef(null);
+    const inFlight = useRef(false);
+    const refreshEpoch = useRef(0);
+    const deliveredAckRef = useRef(new Set());
+    const seenAckRef = useRef(new Set());
+    const pid = patient ? String(user.patient_id) : selected;
+    const selectedPatient = workspace.patients.find(row => String(row.id) === pid);
+    const hasRecipient = Boolean(selectedPatient);
+    const thread = hasRecipient && workspace.patientId === pid ? workspace.messages : emptyWorkspace.messages;
+    const conversations = filterPatients(workspace.patients.filter(row => row.last_message_id), '');
+
+    function refresh() {
+        refreshEpoch.current++;
+        setRevision(value => value + 1);
+    }
+
+    function selectPatient(patientId) {
+        if (String(patientId) === pid) return;
+        refreshEpoch.current++;
+        setSelected(String(patientId));
+        setText('');
+        setErr('');
+        setNotice('');
+        setOpenMenu(null);
+    }
+
     useEffect(() => {
-        if (!pid) return undefined;
         let timer = null;
         let active = true;
         let syncing = false;
-        const synchronize = async () => {
+        const controller = new AbortController();
+        const epoch = refreshEpoch.current;
+        const path = !patient && pid ? '/messages/workspace?patient_id=' + encodeURIComponent(pid) : '/messages/workspace';
+        setLoading(true);
+
+        async function synchronize() {
             if (!active || syncing || document.visibilityState !== 'visible') return;
-            const path = patient
-                ? '/messages/sync'
-                : `/messages/sync?patient_id=${encodeURIComponent(pid)}`;
             syncing = true;
             try {
-                const latest = await api(path);
-                if (active) {
-                    setSyncedMessages(current => mergeMessageUpdates(current, latest));
-                    setSyncErr('');
+                const latest = await api(path, { signal: controller.signal });
+                if (!active || epoch !== refreshEpoch.current) return;
+                const available = latest.patients.some(row => String(row.id) === pid);
+                setWorkspace({ ...latest, patientId: pid });
+                setSyncErr('');
+                if (pid && !available) {
+                    if (!patient) setSelected('');
+                    setText('');
+                    setOpenMenu(null);
+                    setOperation(null);
                 }
-            } catch (e) {
-                if (active) setSyncErr(e.message);
+            } catch (error) {
+                if (!active || epoch !== refreshEpoch.current) return;
+                if (error.status === 401 || error.status === 403) {
+                    setWorkspace(emptyWorkspace);
+                    setOpenMenu(null);
+                    setOperation(null);
+                    if (error.status === 403) window.dispatchEvent(new Event('clinic-permissions-changed'));
+                }
+                setSyncErr(error.message);
             } finally {
                 syncing = false;
+                if (active && epoch === refreshEpoch.current) setLoading(false);
             }
-        };
+        }
         const startPolling = () => {
-            if (!timer && document.visibilityState === 'visible') {
-                synchronize();
-                timer = window.setInterval(synchronize, 3000);
-            }
+            if (document.visibilityState !== 'visible') return;
+            synchronize();
+            if (timer === null) timer = window.setInterval(synchronize, 3000);
         };
         const stopPolling = () => {
-            if (timer) window.clearInterval(timer);
+            if (timer !== null) window.clearInterval(timer);
             timer = null;
         };
         const handleVisibility = () => {
             const visible = document.visibilityState === 'visible';
             setForeground(visible && document.hasFocus());
-            if (visible) {
-                refresh();
-                startPolling();
-            } else {
-                stopPolling();
-            }
+            if (visible) startPolling();
+            else stopPolling();
         };
         const handleFocus = () => {
             setForeground(document.visibilityState === 'visible');
-            refresh();
             startPolling();
         };
         const handleBlur = () => setForeground(false);
@@ -88,29 +182,28 @@ export default function Messages({ user }) {
         startPolling();
         return () => {
             active = false;
+            controller.abort();
             stopPolling();
             document.removeEventListener('visibilitychange', handleVisibility);
             window.removeEventListener('focus', handleFocus);
             window.removeEventListener('blur', handleBlur);
         };
-    }, [pid, patient, refresh]);
+    }, [pid, patient, revision]);
+
     useEffect(() => {
-        const pending = messages
-            .filter(message => isIncomingMessage(message, user.role)
-                && !message.delivered_at
-                && !deliveredAckRef.current.has(String(message.id)))
-            .map(message => String(message.id));
+        const pending = workspace.pending_delivery_ids.map(String).filter(id => !deliveredAckRef.current.has(id));
         if (!pending.length) return;
         pending.forEach(id => deliveredAckRef.current.add(id));
-        acknowledgeMessages('/messages/delivered', pending).catch(e => {
+        acknowledgeMessages('/messages/delivered', pending).catch(error => {
             pending.forEach(id => deliveredAckRef.current.delete(id));
-            setSyncErr(e.message);
+            setSyncErr(error.message);
         });
-    }, [messages, user.role]);
+    }, [workspace.pending_delivery_ids]);
+
     useEffect(() => {
         if (!foreground || !threadRef.current || typeof IntersectionObserver === 'undefined') return undefined;
         const incomingUnseen = new Set(thread
-            .filter(message => isIncomingMessage(message, user.role) && !message.seen_at)
+            .filter(message => !message.deleted_at && isIncomingMessage(message, user.role) && !message.seen_at)
             .map(message => String(message.id)));
         const observer = new IntersectionObserver(entries => {
             if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
@@ -120,79 +213,192 @@ export default function Messages({ user }) {
                 .filter(id => incomingUnseen.has(id) && !seenAckRef.current.has(id));
             if (!visibleIds.length) return;
             visibleIds.forEach(id => seenAckRef.current.add(id));
-            acknowledgeMessages('/messages/seen', visibleIds).catch(e => {
+            acknowledgeMessages('/messages/seen', visibleIds).catch(error => {
                 visibleIds.forEach(id => seenAckRef.current.delete(id));
-                setSyncErr(e.message);
+                setSyncErr(error.message);
             });
         }, { threshold: 0.5 });
         for (const element of threadRef.current.querySelectorAll('[data-message-id]')) {
             if (incomingUnseen.has(String(element.dataset.messageId))) observer.observe(element);
         }
         return () => observer.disconnect();
-    }, [foreground, pid, thread, user.role]);
-    async function send(e) {
-        e.preventDefault();
-        if (!writable || archived || !text.trim() || !pid)
-            return;
-        setBusy(true);
-        try {
-            await api('/records/messages', { method: 'POST', body: JSON.stringify({ patient_id: pid, message: text.trim() }) });
-            setText('');
-            setErr('');
-            refresh();
-        }
-        catch (e) {
-            setErr(e.message);
-        }
-        finally {
-            setBusy(false);
-        }
+    }, [foreground, thread, user.role]);
+
+    function openOperation(next) {
+        setOpenMenu(null);
+        setOperationError('');
+        setNotice('');
+        setOperation({ ...next, patientId: pid });
     }
+
+    function closeOperation() {
+        if (!inFlight.current) setOperation(null);
+    }
+
+    function runMutation(action) {
+        if (!writable || inFlight.current) return;
+        inFlight.current = true;
+        setBusy(true);
+        return action().finally(() => {
+            inFlight.current = false;
+            setBusy(false);
+        });
+    }
+
+    function send(event) {
+        event.preventDefault();
+        if (!text.trim() || !hasRecipient) return;
+        return runMutation(async () => {
+            setNotice('');
+            setErr('');
+            try {
+                await api('/records/messages', { method: 'POST', body: JSON.stringify({ patient_id: pid, message: text.trim() }) });
+                setText('');
+                refresh();
+            } catch (error) {
+                setErr(error.message);
+            }
+        });
+    }
+
+    function updateThread(patientId, transform) {
+        setWorkspace(current => {
+            if (current.patientId !== patientId) return current;
+            const messages = transform(current.messages);
+            const last = messages.at(-1);
+            const unread = messages.filter(row => !row.deleted_at && !row.seen_at && isIncomingMessage(row, user.role)).length;
+            return {
+                ...current,
+                messages,
+                patients: current.patients.map(row => String(row.id) === patientId
+                    ? { ...row, last_message_id: last?.id, preview: last?.message.slice(0, 120),
+                        sent_at: last?.created_at, unread_count: unread }
+                    : row),
+            };
+        });
+    }
+
+    function executeOperation(event) {
+        event?.preventDefault();
+        if (!operation || operation.patientId !== pid || !hasRecipient) return;
+        const { kind, id, scope, revision: messageRevision, patientId } = operation;
+        const draft = operation.text?.trim();
+        if (kind === 'edit' && !draft) return;
+        return runMutation(async () => {
+            setOperationError('');
+            try {
+                if (kind === 'edit') {
+                    const result = await api('/messages/' + id, { method: 'PUT',
+                        body: JSON.stringify({ message: draft, revision: messageRevision }) });
+                    updateThread(patientId, rows => rows.map(row => row.id === id
+                        ? { ...row, message: draft, revision: result.revision, edited_at: result.edited_at || row.edited_at }
+                        : row));
+                } else if (kind === 'conversation') {
+                    await api('/messages/conversations/' + patientId, { method: 'DELETE' });
+                    updateThread(patientId, () => []);
+                    setSelected('');
+                    setText('');
+                    setNotice('Conversation deleted successfully.');
+                } else {
+                    await api('/messages/' + id + '?scope=' + scope, { method: 'DELETE' });
+                    updateThread(patientId, rows => scope === 'me' ? rows.filter(row => row.id !== id)
+                        : rows.map(row => row.id === id ? { ...row, deleted_at: true, message: deletedPlaceholder } : row));
+                }
+                refresh();
+                setOperation(null);
+            } catch (error) {
+                setOperationError(error.message);
+                if (error.status === 403) window.dispatchEvent(new Event('clinic-permissions-changed'));
+            }
+        });
+    }
+
+    const menu = (key, label, children) => <Actions label={label} open={openMenu === key}
+        toggle={() => setOpenMenu(current => current === key ? null : key)}
+        close={() => setOpenMenu(current => current === key ? null : current)}>{children}</Actions>;
+
     return <>
         <Heading title="Secure messaging" description="Private clinic and patient conversations.">
             <button className="btn outline" type="button" disabled={loading} onClick={refresh}>Refresh messages</button>
         </Heading>
-        {(error || err || syncErr) && <p className="error">{error || err || syncErr}</p>}
-        <div className="conversation" style={patient ? { gridTemplateColumns: '1fr' } : {}}>
+        {(err || syncErr) && <p className="error" role="alert">{err || syncErr}</p>}
+        {notice && <p className="notice" role="status">{notice}</p>}
+        <div className={'conversation' + (patient ? ' patient-conversation' : '')}>
             {!patient && <section className="card stack">
                 <h2>Patients</h2>
-                <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Find a patient"/>
-                {patients.filter(p => p.name.toLowerCase().includes(query.toLowerCase())).map(p => <button
-                    className={'btn ' + (String(pid) === String(p.id) ? '' : 'outline')}
-                    key={p.id}
-                    onClick={() => setSelected(p.id)}
-                >{p.name}{p.archived_at ? ' (archived)' : ''}</button>)}
+                <PatientPicker value={pid} patients={workspace.patients} onSelect={selectPatient}
+                    empty="No active patients available." disabled={busy}
+                    loading={loading && !workspace.patients.length} error={!workspace.patients.length && syncErr}/>
+                {!loading && !conversations.length && <p className="muted">No conversations yet.</p>}
+                {conversations.map(row => <button type="button" disabled={busy} key={row.id}
+                    aria-pressed={String(row.id) === pid}
+                    className={'btn message-thread-select ' + (String(row.id) === pid ? '' : 'outline')}
+                    onClick={() => selectPatient(row.id)}>
+                    <span>{row.name}{row.unread_count > 0 && <small className="message-unread">{row.unread_count} unread</small>}</span>
+                    <small className="message-preview">{row.preview}</small>
+                    <small>{formatMessageTimestamp(row.sent_at)}</small>
+                </button>)}
             </section>}
             <section className="card stack">
-                <h2>
-                    {patient ? 'Spine & Motion clinic' : selectedPatient?.name || 'Select a patient'}
-                </h2>
+                <div className="message-heading">
+                    <h2>{patient ? 'Spine & Motion clinic' : selectedPatient?.name || 'Select a patient'}</h2>
+                    {patient && selectedPatient?.unread_count > 0 &&
+                        <small className="message-unread">{selectedPatient.unread_count} unread</small>}
+                    {writable && hasRecipient && thread.length > 0 && menu('conversation', 'Conversation actions',
+                        <button type="button" className="message-destructive"
+                            onClick={() => openOperation({ kind: 'conversation', step: 1 })}><TrashIcon/> Delete Conversation</button>)}
+                </div>
                 <div className="thread" ref={threadRef}>
-                    {loading && !thread.length ? <p className="empty">Loading…</p> : thread.map(m => <div
-                        className={'message-group ' + (m.sender === user.username ? 'mine' : '')}
-                        data-message-id={m.id}
-                        key={m.id}>
-                        <div className="bubble">
-                            {m.message}
-                            <small>{m.sender}</small>
+                    {loading && !thread.length ? <p className="empty">Loading?</p> : thread.map(m => <div
+                        className={'message-group ' + (m.owned ? 'mine' : '')}
+                        data-message-id={m.id} key={m.id}>
+                        <div className="message-bubble-row">
+                            <div className={'bubble' + (m.deleted_at ? ' message-deleted' : '')}>
+                                {m.deleted_at ? deletedPlaceholder : m.message}
+                                <small>{m.sender}</small>
+                            </div>
+                            {writable && menu(m.id, 'Message actions', <>
+                                {m.owned && !m.deleted_at && <button type="button"
+                                    onClick={() => openOperation({ kind: 'edit', id: m.id, text: m.message, revision: m.revision })}>Edit Message</button>}
+                                <button type="button" className="message-destructive"
+                                    onClick={() => openOperation({ kind: 'message', id: m.id, scope: 'me',
+                                        allowEveryone: m.owned && !m.deleted_at, step: 1 })}>
+                                    <TrashIcon/> {m.owned && !m.deleted_at ? 'Delete Message' : 'Delete for Me'}
+                                </button>
+                            </>)}
                         </div>
                         <small className="message-timestamp">{formatMessageTimestamp(m.created_at)}</small>
-                        {m.sender === user.username && <small className={'message-status ' + (m.seen_at ? 'seen' : '')}>
+                        {m.edited_at && !m.deleted_at && <small className="message-timestamp">Edited</small>}
+                        {m.owned && !m.deleted_at && <small className={'message-status ' + (m.seen_at ? 'seen' : '')}>
                             {messageStatus(m)}
                         </small>}
                     </div>)}
-                    {!loading && !thread.length && <p className="empty">No messages yet.</p>}
+                    {!loading && !thread.length && <p className="empty">{hasRecipient ? 'No messages yet.'
+                        : patient ? 'This conversation is unavailable.' : 'Select a patient to start a conversation.'}</p>}
                 </div>
-                {archived ? <p className="muted">This archived conversation is read-only.</p> : writable ? <form className="toolbar" onSubmit={send}>
-                    <input
-                        aria-label="Message"
-                        placeholder="Write a message…"
-                        value={text}
-                        onChange={e => setText(e.target.value)}
-                    />
-                    <button className="btn" disabled={!pid || busy || !text.trim()}>Send</button>
-                </form> : <p className="muted">View-only access. Contact the owner to request editing permission.</p>}
+                {writable && hasRecipient && <form className="toolbar" onSubmit={send}>
+                    <input aria-label="Message" placeholder="Write a message?" value={text}
+                        onChange={event => setText(event.target.value)}/>
+                    <button className="btn" disabled={busy || !text.trim()}>Send</button>
+                </form>}
+                {!writable && <p className="muted">View-only access. Contact the owner to request editing permission.</p>}
             </section>
         </div>
+        {operation?.kind === 'edit' && <Modal title="Edit Message" close={closeOperation}>
+            <form className="stack" onSubmit={executeOperation}>
+                <label className="field">Message
+                    <textarea autoFocus value={operation.text} onChange={event => setOperation(current => ({
+                        ...current, text: event.target.value,
+                    }))}/>
+                </label>
+                {operationError && <p className="error" role="alert">{operationError}</p>}
+                <div className="formactions">
+                    <button type="button" className="btn outline" onClick={closeOperation} disabled={busy}>Cancel</button>
+                    <button className="btn" disabled={busy || !operation.text.trim()}>{busy ? 'Saving?' : 'Save Changes'}</button>
+                </div>
+            </form>
+        </Modal>}
+        {operation && operation.kind !== 'edit' && <DeletionDialog operation={operation} change={setOperation}
+            close={closeOperation} submit={executeOperation} busy={busy} error={operationError}/>}
     </>;
 }

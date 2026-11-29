@@ -1,14 +1,24 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { formatPaymentDate, paymentBillLabel, paymentMethodLabel } from '../services/paymentForm';
 import { api, money } from '../services/api';
-export function useData(paths) {
+import { formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
+export function useData(paths, sync) {
     const [data, setData] = useState({}), [error, setError] = useState(''), [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
+    const [syncError, setSyncError] = useState('');
+    const syncRequest = useRef(null);
     const refresh = useCallback(() => setRevision(v => v + 1), []);
+    const syncNow = useCallback(() => syncRequest.current?.(), []);
     const key = paths.join('|');
+    const syncKey = sync?.key;
+    const syncEndpoint = sync?.endpoint;
     useEffect(() => {
         let live = true;
+        let inFlight = true;
+        const controller = new AbortController();
         setLoading(true);
         setError('');
-        Promise.all(paths.map(async (p) => [p, await api(p)])).then(v => {
+        setSyncError('');
+        Promise.all(paths.map(async (p) => [p, await api(p, { signal: controller.signal })])).then(v => {
             if (live)
                 setData(Object.fromEntries(v));
         }).catch(e => {
@@ -17,15 +27,45 @@ export function useData(paths) {
                 setError(e.message);
             }
         }).finally(() => {
+            inFlight = false;
             if (live)
                 setLoading(false);
         });
+        async function syncRecordList() {
+            if (!live || inFlight || document.visibilityState === 'hidden') return;
+            inFlight = true;
+            try {
+                const latest = await api(syncEndpoint, { signal: controller.signal });
+                if (live) {
+                    setData(current => ({ ...current, [syncKey]: latest }));
+                    setSyncError('');
+                }
+            } catch (e) {
+                if (live) setSyncError(e.message);
+            } finally {
+                inFlight = false;
+            }
+        }
+        let timer;
+        if (syncKey && syncEndpoint) {
+            syncRequest.current = syncRecordList;
+            timer = window.setInterval(syncRecordList, 15000);
+            window.addEventListener('focus', syncRecordList);
+            document.addEventListener('visibilitychange', syncRecordList);
+        }
         return () => {
             live = false;
+            controller.abort();
+            syncRequest.current = null;
+            if (timer !== undefined) {
+                window.clearInterval(timer);
+                window.removeEventListener('focus', syncRecordList);
+                document.removeEventListener('visibilitychange', syncRecordList);
+            }
         };
-    }, [key, revision]);
+    }, [key, revision, syncKey, syncEndpoint]);
     return {
-        data, error, loading, refresh
+        data, error, loading, refresh, syncNow, syncError
     };
 }
 export function Heading({ title, description, children }) {
@@ -47,7 +87,7 @@ export function Stat({ label, value, note }) {
 export function Status({ value }) {
     return <span className={'pill ' + String(value).toLowerCase().replaceAll(' ', '-')}>{value}</span>;
 }
-export function Modal({ title, close, children }) {
+export function Modal({ title, close, children, className = '' }) {
     useEffect(() => {
         const key = e => {
             if (e.key === 'Escape')
@@ -60,7 +100,7 @@ export function Modal({ title, close, children }) {
         if (e.target === e.currentTarget)
             close();
     }}>
-        <section className="card modal" role="dialog" aria-modal="true" aria-label={title}>
+        <section className={`card modal ${className}`.trim()} role="dialog" aria-modal="true" aria-label={title}>
             <div className="pagehead">
                 <h2>{title}</h2>
                 <button className="btn outline" onClick={close} aria-label="Close">×</button>
@@ -70,15 +110,24 @@ export function Modal({ title, close, children }) {
     </div>;
 }
 export function Display({ value, field, refs = {}, record }) {
+    if (field.key === 'exercise_id' && record?.custom_exercise_name)
+        return record.custom_exercise_name;
     if (value == null || value === '')
         return '—';
+    if (field.key === 'visit_date') return formatAppointmentDate(value);
+    if (field.key === 'visit_time') return formatAppointmentTime(value);
+    if (['bill_date', 'due_date', 'payment_date'].includes(field.key)) return formatPaymentDate(value);
+    if (field.key === 'method') return paymentMethodLabel(value);
+    if (field.key === 'bill_id' && record?.bill_id != null) return paymentBillLabel(record);
     if (field.type === 'ref') {
         const match = (refs[field.ref] || []).find(r => String(r.id) === String(value));
         if (field.key === 'service_id' && record?.service_name)
             return record.service_name;
         if (field.key === 'appointment_id' && match)
-            return [match.visit_date, match.service_name, `#${match.id}`].filter(Boolean).join(' · ');
-        return match?.name || match?.username || (match?.visit_date ? `${match.visit_date} / #${match.id}` : `#${value}`);
+            return [match.visit_date && formatAppointmentDate(match.visit_date), match.service_name, `#${match.id}`].filter(Boolean).join(' · ');
+        if (field.key === 'exercise_id')
+            return match?.name || record?.exercise_name || `#${value}`;
+        return match?.name || match?.username || (match?.visit_date ? `${formatAppointmentDate(match.visit_date)} / #${match.id}` : `#${value}`);
     }
     if (field.type === 'checkbox')
         return value ? 'Yes' : 'No';

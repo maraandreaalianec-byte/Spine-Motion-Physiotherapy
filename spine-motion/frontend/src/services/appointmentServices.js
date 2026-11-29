@@ -1,3 +1,5 @@
+import { appointmentDateValue, appointmentTimeValue } from './appointmentDisplay.js';
+
 export function resolveAppointmentServiceId(serviceName, services) {
     const name = serviceName.trim().toLowerCase();
     if (!name) {
@@ -21,5 +23,12 @@ export function appointmentPayload(values, services, currentAppointment) {
     const serviceId = currentAppointment && serviceName === currentAppointment.service_name
         ? String(currentAppointment.service_id)
         : resolveAppointmentServiceId(serviceName, services);
-    return { ...values, service_id: serviceId };
+    const payload = { ...values, service_id: serviceId };
+    if (!currentAppointment) return payload;
+    return Object.fromEntries(Object.entries(payload).filter(([key, value]) => {
+        const previous = currentAppointment[key];
+        if (key === 'visit_date') return appointmentDateValue(value) !== appointmentDateValue(previous);
+        if (key === 'visit_time') return appointmentTimeValue(value) !== appointmentTimeValue(previous);
+        return String(value ?? '') !== String(previous ?? '');
+    }));
 }

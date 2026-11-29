@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { today } from '../services/api';
 import { calendarMonthCells, shiftCalendarMonth } from '../services/calendarDates';
-import { formatAppointmentTime } from '../services/appointmentDisplay';
+import { appointmentDateValue, formatAppointmentTime } from '../services/appointmentDisplay';
 import { Status } from './Common';
 // Use UTC calendar arithmetic so date-only values are stable across device time zones.
 function iso(d) {
@@ -39,7 +39,7 @@ export default function Calendar({ rows, patients = [], services = [], open, pat
         setDay(iso(d));
     }
     const appointmentsForDate = date => rows
-        .filter(a => a.visit_date === date && !['Cancelled', 'Declined'].includes(a.status))
+        .filter(a => appointmentDateValue(a.visit_date) === date && !['Cancelled', 'Declined'].includes(a.status))
         .sort((a, b) => String(a.visit_time).localeCompare(String(b.visit_time)));
     const appointmentLabel = appointment => patient
         ? appointment.service_name || services.find(s => String(s.id) === String(appointment.service_id))?.name || 'Visit'

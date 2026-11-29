@@ -86,7 +86,7 @@ export function Imports() {
         let count = 0, failed = [];
         for (const row of rows) {
             try {
-                await api('/records/' + type, { method: 'POST', body: JSON.stringify(row.values) });
+                await api(type === 'notes' ? '/records/notes/import' : '/records/' + type, { method: 'POST', body: JSON.stringify(row.values) });
                 count++;
             }
             catch (e) {
@@ -162,7 +162,8 @@ export function StaffPermissions() {
         <Heading title="Staff permissions" description="Manage access to the shared Clinic Dashboard."/>
         <section className="card stack">
             <p>Owner accounts retain full access. Patient accounts retain access only to their own permitted records. These settings apply to all Staff accounts.</p>
-            <p className="muted">Staff with View only or View &amp; edit access to Patient records or Appointments can delete eligible records in that module. No access prevents deletion. Other record deletion, account management, imports and audit history remain owner-only. Protected billing and payment records cannot be edited directly.</p>
+            <p className="muted">Staff with View only or View &amp; edit access to Patient records or Appointments can delete eligible records in that module. No access prevents deletion. Draft notes can be deleted by Staff with View &amp; edit for Treatment session notes and an individual clinical documentation grant in User management. Other record deletion, account management, imports and audit history remain owner-only. Protected billing and payment records cannot be edited directly.</p>
+            <p className="muted">To let a Staff member assign exercises, set Home exercise programs to View &amp; edit and enable Authorize clinical documentation on their account in User management.</p>
             {error && <p className="error">{error}</p>}
             {failure && <p className="error" role="alert">{failure}</p>}
             {message && <p className="notice" role="status">{message}</p>}

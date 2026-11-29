@@ -1,9 +1,10 @@
 // All requests go through Vite's same-origin proxy to the Java API.
 // A new CSRF token is requested for every mutation, including after session rotation.
 export class ApiError extends Error {
-    constructor(message, status) {
+    constructor(message, status, field) {
         super(message);
         this.status = status;
+        this.field = field;
     }
 }
 
@@ -33,13 +34,13 @@ async function request(path, options = {}) {
             502: 'The Java backend is not reachable through Vite.',
             503: 'The backend or its database is not ready.',
         }[response.status] || `Request failed (${response.status})`);
-        if (response.status === 401 && !['/login', '/register', '/csrf'].includes(path)) {
+        if (response.status === 401 && !['/login', '/register', '/csrf', '/activation'].includes(path)) {
             window.dispatchEvent(new Event('clinic-session-expired'));
         }
         if (response.status === 403 && path.startsWith('/records/')) {
             window.dispatchEvent(new Event('clinic-permissions-changed'));
         }
-        throw new ApiError(message, response.status);
+        throw new ApiError(message, response.status, body?.field);
     }
     if (response.status === 204) return null;
     try {
@@ -71,7 +72,8 @@ export async function api(path, options = {}) {
 
 // Confirm the browser really received an authenticated session before routing.
 async function authenticate(path, payload) {
-    await api(path, { method: 'POST', body: JSON.stringify(payload) });
+    const result = await api(path, { method: 'POST', body: JSON.stringify(payload) });
+    if (path === '/login' && result.activationRequired === true) return result;
     try {
         return await api('/me');
     } catch (error) {
@@ -88,6 +90,10 @@ export function login(username, password, portal) {
 
 export function register(payload) {
     return authenticate('/register', payload);
+}
+
+export function activatePatient(payload) {
+    return authenticate('/activation', payload);
 }
 
 export async function logout() {

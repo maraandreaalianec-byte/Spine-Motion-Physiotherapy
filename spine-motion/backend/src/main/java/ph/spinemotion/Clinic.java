@@ -43,6 +43,9 @@ public class Clinic {
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
                 .requestMatchers("/api/csrf", "/api/login", "/api/register").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/activation").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/activation").permitAll()
+                .requestMatchers(HttpMethod.DELETE, "/api/activation").permitAll()
                 .requestMatchers("/api/**").authenticated()
                 .anyRequest().denyAll())
             .exceptionHandling(errors -> errors

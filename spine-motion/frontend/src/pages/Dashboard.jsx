@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useData, Heading, Stat, Status } from '../components/Common';
+import { useData, Heading, Modal, Stat, Status } from '../components/Common';
+import MeetingLink from '../components/MeetingLink';
+import { PatientTreatmentSummaries } from './TreatmentNotes';
 import { money, today } from '../services/api';
-import { formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
+import { appointmentDateValue, formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
 import { canView, canWrite, canViewReports } from '../services/permissions';
 
 // Owner and Staff share this layout. Only authorized cards and actions are displayed.
@@ -13,11 +15,15 @@ export default function Dashboard({ user }) {
         'patients', 'appointments', 'bills', 'programs',
         ...(patient ? ['messages', 'payments'] : ['income', 'expenses', 'recurring', 'alerts']),
     ].filter(allowed).map(module => '/records/' + module);
-    const { data, error, loading, refresh } = useData(paths);
+    const { data, error, loading, refresh, syncNow, syncError } = useData(paths, patient && allowed('appointments')
+        ? { key: '/records/appointments', endpoint: '/appointments/sync' }
+        : undefined);
     const get = module => data['/records/' + module] || [];
     const [period, setPeriod] = useState('month');
+    const [appointmentId, setAppointmentId] = useState(null);
     const date = today();
     const appointments = get('appointments');
+    const detail = patient && appointments.find(row => row.id === appointmentId);
     const bills = get('bills');
     const patients = get('patients');
     const inRange = row => period === 'today'
@@ -27,10 +33,10 @@ export default function Dashboard({ user }) {
     const income = sum(get('income').filter(inRange));
     const expenses = sum(get('expenses').filter(inRange));
     const unpaid = bills.filter(row => Number(row.balance) > 0);
-    const visits = appointments.filter(row => row.visit_date === date);
+    const visits = appointments.filter(row => appointmentDateValue(row.visit_date) === date);
     const unbilled = appointments.filter(row => row.status === 'Completed'
         && !bills.some(bill => bill.appointment_id === row.id));
-    const next = appointments.filter(row => row.visit_date >= date && row.status === 'Scheduled')
+    const next = appointments.filter(row => appointmentDateValue(row.visit_date) >= date && row.status === 'Scheduled')
         .sort((a, b) => (a.visit_date + a.visit_time).localeCompare(b.visit_date + b.visit_time));
     const financial = !patient && (allowed('income') || allowed('expenses'));
     const bothFinancial = !patient && allowed('income') && allowed('expenses');
@@ -80,8 +86,8 @@ export default function Dashboard({ user }) {
                 {allowed('appointments') && <section className="card">
                     <h2>{patient ? 'Upcoming visits' : "Today's schedule"}</h2>
                     {(patient ? next : visits).map(row => <div className="listrow" key={row.id}>
-                        <div><b>{patient ? row.visit_date : patients.find(p => p.id === row.patient_id)?.name || '#' + row.patient_id}</b>
-                            <p className="muted">{String(row.visit_time).slice(0, 5)}</p></div>
+                        <div><b>{patient ? formatAppointmentDate(row.visit_date) : patients.find(p => p.id === row.patient_id)?.name || '#' + row.patient_id}</b>
+                            <p className="muted">{formatAppointmentTime(row.visit_time)}</p></div>
                         <Status value={row.status}/>
                     </div>)}
                     {!(patient ? next : visits).length && <p className="empty">No appointments to show.</p>}
@@ -120,9 +126,17 @@ export default function Dashboard({ user }) {
             {patient && <section className="card">
                 <h2>Appointment requests and history</h2>
                 {appointments.length ? appointments.slice(0, 8).map(visit => <div className="listrow" key={visit.id}>
-                    <span>{formatAppointmentDate(visit.visit_date)} · {formatAppointmentTime(visit.visit_time)}</span><Status value={visit.status}/>
+                    <span>{formatAppointmentDate(visit.visit_date)} · {formatAppointmentTime(visit.visit_time)}</span>
+                    <div className="actions">
+                        <Status value={visit.status}/>
+                        <button type="button" className="btn outline" onClick={() => {
+                            setAppointmentId(visit.id);
+                            syncNow();
+                        }}>View</button>
+                    </div>
                 </div>) : <p className="empty">No appointments scheduled yet.</p>}
             </section>}
+            {patient && <PatientTreatmentSummaries/>}
             {bothFinancial && <section className="card">
                 <h2>Income vs expenses</h2>
                 <div className="bars">
@@ -136,5 +150,15 @@ export default function Dashboard({ user }) {
                 {canViewReports(user) && <Link className="btn outline" style={{ marginTop: 18 }} to="/reports">Financial reports</Link>}
             </section>}
         </>}
+        {detail && <Modal title={`Appointment details · #${detail.id}`} close={() => setAppointmentId(null)}>
+            {syncError && <p className="error" role="alert">{syncError}</p>}
+            <div className="listrow"><span className="muted">Service</span><span>{detail.service_name || 'Visit'}</span></div>
+            <div className="listrow"><span className="muted">Appointment date</span><span>{formatAppointmentDate(detail.visit_date)}</span></div>
+            <div className="listrow"><span className="muted">Appointment time</span><span>{formatAppointmentTime(detail.visit_time)}</span></div>
+            <div className="listrow"><span className="muted">Visit type</span><span>{detail.visit_type}</span></div>
+            <div className="listrow"><span className="muted">Status</span><Status value={detail.status}/></div>
+            {detail.reason && <div className="listrow"><span className="muted">Reason</span><span>{detail.reason}</span></div>}
+            <MeetingLink appointment={detail}/>
+        </Modal>}
     </>;
 }

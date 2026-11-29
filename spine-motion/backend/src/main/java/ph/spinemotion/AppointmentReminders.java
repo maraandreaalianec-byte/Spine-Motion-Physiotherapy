@@ -56,7 +56,8 @@ class AppointmentReminders {
 
     private boolean deliverOne(JavaMailSender sender) {
         var rows = db.queryForList("""
-            SELECT d.id, r.template, a.visit_date, to_char(a.visit_time, 'HH24:MI') AS visit_time, p.email,
+            SELECT d.id, r.template, to_char(a.visit_date, 'MM/DD/YYYY') AS visit_date,
+              to_char(a.visit_date + a.visit_time, 'FMHH12:MI AM') AS visit_time, p.email,
               (r.channel='Email' AND a.status='Scheduled' AND d.scheduled_for > CURRENT_TIMESTAMP
                 AND d.scheduled_for=(a.visit_date + a.visit_time) AT TIME ZONE 'Asia/Manila') AS current_booking
             FROM appointment_reminder_deliveries d

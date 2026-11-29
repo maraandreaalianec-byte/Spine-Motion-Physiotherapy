@@ -15,6 +15,7 @@ export function canView(user, module) {
 export function canWrite(user, module) {
     if (user.role === 'OWNER') return true;
     if (user.role === 'PATIENT') return patientWrite.has(module);
+    if ((module === 'notes' || module === 'programs') && user.clinical_notes_access !== true) return false;
     return module !== 'users' && user.role === 'STAFF' && user.permissions?.[module] === 'edit';
 }
 

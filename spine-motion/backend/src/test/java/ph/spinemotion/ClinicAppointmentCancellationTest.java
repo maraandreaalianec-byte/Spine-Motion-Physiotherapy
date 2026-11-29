@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ClinicAppointmentCancellationTest {
     private static final String ACTOR_QUERY =
-        "SELECT id,username,name,role,patient_id,active FROM users WHERE id=?";
+        "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
     private static final String APPOINTMENT_QUERY =
         "SELECT * FROM \"appointments\" WHERE id=? FOR UPDATE";
     private static final String CANCELLATION_UPDATE = """

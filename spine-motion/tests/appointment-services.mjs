@@ -26,8 +26,11 @@ assert.equal(physicalTherapyRequest.patient_id, '4');
 assert.equal(appointmentPayload({ service_id: 'Schroth Therapy' }, [
     ...configuredServices, { id: 23, name: 'Schroth Therapy' },
 ]).service_id, '23');
-assert.equal(appointmentPayload({ service_id: 'Legacy service' }, [],
-    { service_id: 99, service_name: 'Legacy service' }).service_id, '99');
+assert.deepEqual(appointmentPayload({ service_id: 'Legacy service', visit_date: '2026-11-28', visit_time: '17:30', meeting_link: '' }, [],
+    { service_id: 99, service_name: 'Legacy service', visit_date: '2026-11-28T00:00:00+08:00', visit_time: '17:30:00',
+        meeting_link: 'https://meet.example.com/old' }), { meeting_link: '' });
+assert.equal(appointmentPayload({ service_id: 'Physical Therapy' }, configuredServices,
+    { service_id: 99, service_name: 'Legacy service' }).service_id, '21');
 
 assert.throws(
     () => resolveAppointmentServiceId('Physical Therapy', configuredServices.slice(1)),
@@ -59,7 +62,7 @@ assert.match(recordsSource, /Your account needs View access to Services and rate
 assert.match(recordsSource, /Object\.prototype\.hasOwnProperty\.call\(data, '\/records\/services'\)/);
 assert.match(recordsSource, /Services and rates data is unavailable/);
 assert.match(recordsSource, /body: JSON\.stringify\(v\)/);
-assert.match(recordsSource, /\$\{o\.visit_date\} · \$\{o\.service_name\}/);
+assert.match(recordsSource, /\$\{formatAppointmentDate\(o\.visit_date\)\} · \$\{o\.service_name\}/);
 const calendarSource = await readFile(new URL('../frontend/src/components/Calendar.jsx', import.meta.url), 'utf8');
 assert.match(calendarSource, /appointment\.service_name/);
 const displaySource = await readFile(new URL('../frontend/src/components/Common.jsx', import.meta.url), 'utf8');
