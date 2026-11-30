@@ -28,6 +28,9 @@ class ClinicMessagesTest {
         assertEquals(List.of(), api(database).records("messages", request()));
         assertTrue(database.messageQuery.contains("m.created_at AT TIME ZONE 'UTC' AS created_at"));
         assertTrue(database.messageQuery.contains("m.sender_side"));
+        assertTrue(database.messageQuery.contains("COALESCE(sender_user.name,m.sender) AS sender_name"));
+        assertTrue(database.messageQuery.contains("sender_user.role AS sender_role"));
+        assertTrue(database.messageQuery.contains("LEFT JOIN users sender_user ON sender_user.id=m.sender_id"));
         assertTrue(database.messageQuery.contains("CASE WHEN m.deleted_at IS NULL THEN m.message"));
         assertTrue(database.messageQuery.contains("COALESCE(m.sender_id=?,false) AS owned"));
         assertTrue(database.messageQuery.contains("p.archived_at IS NULL"));

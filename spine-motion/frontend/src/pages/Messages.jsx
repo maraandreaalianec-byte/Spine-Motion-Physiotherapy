@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { canWrite } from '../services/permissions';
 import { formatMessageTimestamp } from '../services/messageTimestamp';
-import { isIncomingMessage, messageStatus } from '../services/messageStatus';
+import { isIncomingMessage, messageSenderRole, messageStatus } from '../services/messageStatus';
 import { Heading, Modal } from '../components/Common';
 import PatientPicker from '../components/PatientPicker';
 import { filterPatients } from '../services/patientSearch';
@@ -349,30 +349,40 @@ export default function Messages({ user }) {
                             onClick={() => openOperation({ kind: 'conversation', step: 1 })}><TrashIcon/> Delete Conversation</button>)}
                 </div>
                 <div className="thread" ref={threadRef}>
-                    {loading && !thread.length ? <p className="empty">Loading…</p> : thread.map(m => <div
-                        className={'message-group ' + (m.owned ? 'mine' : '')}
-                        data-message-id={m.id} key={m.id}>
-                        <div className="message-bubble-row">
-                            <div className={'bubble' + (m.deleted_at ? ' message-deleted' : '')}>
-                                {m.deleted_at ? deletedPlaceholder : m.message}
-                                <small>{m.sender}</small>
+                    {loading && !thread.length ? <p className="empty">Loading…</p> : thread.map(m => {
+                        const senderRole = messageSenderRole(m, user.role);
+                        const roleClass = senderRole ? senderRole.toLowerCase() : 'unknown';
+                        const roleLabel = senderRole
+                            ? senderRole.charAt(0) + senderRole.slice(1).toLowerCase()
+                            : 'Clinic';
+                        const senderName = m.sender_name || (m.owned && user.name) || m.sender || 'Unknown sender';
+                        return <div className={'message-group ' + (m.owned ? 'mine' : '')}
+                            data-message-id={m.id} key={m.id}>
+                            <div className="message-sender">
+                                <strong className="message-sender-name">{senderName}</strong>
+                                <span className={'message-role role-' + roleClass}>{roleLabel}</span>
                             </div>
-                            {writable && menu(m.id, 'Message actions', <>
-                                {m.owned && !m.deleted_at && <button type="button"
-                                    onClick={() => openOperation({ kind: 'edit', id: m.id, text: m.message, revision: m.revision })}>Edit Message</button>}
-                                <button type="button" className="message-destructive"
-                                    onClick={() => openOperation({ kind: 'message', id: m.id, scope: 'me',
-                                        allowEveryone: m.owned && !m.deleted_at, step: 1 })}>
-                                    <TrashIcon/> {m.owned && !m.deleted_at ? 'Delete Message' : 'Delete for Me'}
-                                </button>
-                            </>)}
-                        </div>
-                        <small className="message-timestamp">{formatMessageTimestamp(m.created_at)}</small>
-                        {m.edited_at && !m.deleted_at && <small className="message-timestamp">Edited</small>}
-                        {m.owned && !m.deleted_at && <small className={'message-status ' + (m.seen_at ? 'seen' : '')}>
-                            {messageStatus(m)}
-                        </small>}
-                    </div>)}
+                            <div className="message-bubble-row">
+                                <div className={'bubble role-' + roleClass + (m.deleted_at ? ' message-deleted' : '')}>
+                                    {m.deleted_at ? deletedPlaceholder : m.message}
+                                </div>
+                                {writable && menu(m.id, 'Message actions', <>
+                                    {m.owned && !m.deleted_at && <button type="button"
+                                        onClick={() => openOperation({ kind: 'edit', id: m.id, text: m.message, revision: m.revision })}>Edit Message</button>}
+                                    <button type="button" className="message-destructive"
+                                        onClick={() => openOperation({ kind: 'message', id: m.id, scope: 'me',
+                                            allowEveryone: m.owned && !m.deleted_at, step: 1 })}>
+                                        <TrashIcon/> {m.owned && !m.deleted_at ? 'Delete Message' : 'Delete for Me'}
+                                    </button>
+                                </>)}
+                            </div>
+                            <small className="message-timestamp">{formatMessageTimestamp(m.created_at)}</small>
+                            {m.owned && !m.deleted_at && <small className={'message-status ' + (m.seen_at ? 'seen' : '')}>
+                                {messageStatus(m)}
+                            </small>}
+                            {m.edited_at && !m.deleted_at && <small className="message-timestamp">Edited</small>}
+                        </div>;
+                    })}
                     {!loading && !thread.length && <p className="empty">{hasRecipient ? 'No messages yet.'
                         : patient ? 'This conversation is unavailable.' : 'Select a patient to start a conversation.'}</p>}
                 </div>

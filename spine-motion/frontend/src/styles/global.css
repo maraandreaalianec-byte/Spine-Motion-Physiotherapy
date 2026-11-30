@@ -1494,6 +1494,36 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     align-items: flex-end;
 }
 
+.message-sender {
+    display: flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 6px;
+    max-width: 100%;
+    font-size: 11px;
+    line-height: 1.3;
+}
+
+.message-group.mine .message-sender {
+    align-self: flex-end;
+}
+
+.message-sender-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-weight: 600;
+}
+
+.message-role {
+    flex: none;
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
 .bubble {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -1505,11 +1535,31 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     box-shadow: var(--shadow-sm);
 }
 
-.message-group.mine .bubble {
-    background: var(--primary);
-    border-color: var(--primary);
+.bubble.role-owner,
+.message-role.role-owner {
+    background: #234B22;
+    border-color: #234B22;
     color: #fff;
-    align-self: flex-end;
+}
+
+.bubble.role-staff,
+.message-role.role-staff {
+    background: #DCE7D3;
+    border-color: #C4D5BA;
+    color: #234B22;
+}
+
+.bubble.role-patient,
+.message-role.role-patient {
+    background: #F0F2EE;
+    border-color: #D7DAD3;
+    color: #272A2A;
+}
+
+.message-role.role-unknown {
+    background: var(--soft);
+    border-color: var(--soft-border);
+    color: var(--primary);
 }
 
 .message-timestamp {
@@ -1533,13 +1583,6 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
 .message-status.seen {
     color: var(--primary);
     font-weight: 600;
-}
-
-.bubble small {
-    display: block;
-    opacity: 0.78;
-    font-size: 11px;
-    margin-top: 5px;
 }
 
 /* Entry / Auth Portal */

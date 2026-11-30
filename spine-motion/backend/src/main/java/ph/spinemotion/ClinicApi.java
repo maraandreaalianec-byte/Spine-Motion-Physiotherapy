@@ -563,10 +563,12 @@ public class ClinicApi {
         String sql = """
             SELECT m.id,m.patient_id,
                    CASE WHEN m.deleted_at IS NULL THEN m.message ELSE 'This message was deleted.' END AS message,
-                   m.sender,m.created_at AT TIME ZONE 'UTC' AS created_at,
+                   m.sender,COALESCE(sender_user.name,m.sender) AS sender_name,sender_user.role AS sender_role,
+                   m.created_at AT TIME ZONE 'UTC' AS created_at,
                    m.delivered_at,m.seen_at,m.sender_side,m.revision,m.edited_at,m.deleted_at,
                    COALESCE(m.sender_id=?,false) AS owned
             FROM messages m JOIN patients p ON p.id=m.patient_id
+            LEFT JOIN users sender_user ON sender_user.id=m.sender_id
             WHERE p.archived_at IS NULL AND """ + " " + MESSAGE_VISIBLE;
         var arguments = new ArrayList<Object>(List.of(actor.get("id"), actor.get("id")));
         if (patientId != null) {

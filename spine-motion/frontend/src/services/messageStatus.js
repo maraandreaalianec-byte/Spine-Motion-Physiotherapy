@@ -9,6 +9,13 @@ export function isIncomingMessage(message, role) {
     return message.sender_side !== currentSide;
 }
 
+export function messageSenderRole(message, currentRole) {
+    const senderRole = String(message.sender_role || '').toUpperCase();
+    if (['OWNER', 'STAFF', 'PATIENT'].includes(senderRole)) return senderRole;
+    if (message.owned && ['OWNER', 'STAFF', 'PATIENT'].includes(currentRole)) return currentRole;
+    return message.sender_side === 'PATIENT' ? 'PATIENT' : null;
+}
+
 export function mergeMessageUpdates(current, incoming) {
     const byId = new Map(current.map(message => [String(message.id), message]));
     for (const message of incoming) {

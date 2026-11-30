@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import {
     isIncomingMessage,
     mergeMessageUpdates,
+    messageSenderRole,
     messageStatus,
 } from '../frontend/src/services/messageStatus.js';
 
@@ -16,6 +17,12 @@ assert.equal(isIncomingMessage({ sender_side: 'CLINIC' }, 'PATIENT'), true);
 assert.equal(isIncomingMessage({ sender_side: 'PATIENT' }, 'PATIENT'), false);
 assert.equal(isIncomingMessage({ sender_side: 'PATIENT' }, 'STAFF'), true);
 assert.equal(isIncomingMessage({ sender_side: 'CLINIC' }, 'OWNER'), false);
+assert.equal(messageSenderRole({ sender_role: 'OWNER', sender_side: 'CLINIC' }, 'PATIENT'), 'OWNER');
+assert.equal(messageSenderRole({ sender_role: 'STAFF', sender_side: 'CLINIC' }, 'PATIENT'), 'STAFF');
+assert.equal(messageSenderRole({ sender_role: 'PATIENT', sender_side: 'PATIENT' }, 'STAFF'), 'PATIENT');
+assert.equal(messageSenderRole({ owned: true }, 'OWNER'), 'OWNER');
+assert.equal(messageSenderRole({ sender_side: 'PATIENT' }, 'OWNER'), 'PATIENT');
+assert.equal(messageSenderRole({ sender_side: 'CLINIC' }, 'PATIENT'), null);
 
 const merged = mergeMessageUpdates(
     [{ id: 8, message: 'Hello', delivered_at: 'first-delivery', seen_at: 'first-seen' }],
@@ -26,6 +33,7 @@ assert.equal(messageStatus(merged[0]), 'Seen');
 assert.deepEqual(mergeMessageUpdates([], [{ id: 2 }, { id: 1 }]).map(row => row.id), [1, 2]);
 
 const messagesSource = await readFile(new URL('../frontend/src/pages/Messages.jsx', import.meta.url), 'utf8');
+const stylesSource = await readFile(new URL('../frontend/src/styles/global.css', import.meta.url), 'utf8');
 assert.match(messagesSource, /setInterval\(synchronize, 3000\)/);
 assert.match(messagesSource, /document\.visibilityState !== 'visible'/);
 assert.match(messagesSource, /IntersectionObserver/);
@@ -34,6 +42,14 @@ assert.ok(messagesSource.includes("acknowledgeMessages('/messages/delivered'"));
 assert.ok(messagesSource.includes("acknowledgeMessages('/messages/seen'"));
 assert.match(messagesSource, /m\.owned && !m\.deleted_at && <small className=\{'message-status/);
 assert.match(messagesSource, /message-timestamp[\s\S]*message-status/);
+assert.match(messagesSource, /className="message-sender"/);
+assert.match(messagesSource, /m\.sender_name/);
+assert.match(messagesSource, /messageSenderRole\(m, user\.role\)/);
+assert.match(messagesSource, /className=\{'bubble role-' \+ roleClass/);
+assert.match(messagesSource, /formatMessageTimestamp\(m\.created_at\)[\s\S]*className=\{'message-status/);
+assert.match(stylesSource, /\.bubble\.role-owner,[\s\S]*?background: #234B22/);
+assert.match(stylesSource, /\.bubble\.role-staff,[\s\S]*?background: #DCE7D3/);
+assert.match(stylesSource, /\.bubble\.role-patient,[\s\S]*?background: #F0F2EE/);
 assert.match(messagesSource, /setWorkspace\(\{ \.\.\.latest, patientId: pid \}\)/);
 assert.doesNotMatch(messagesSource, /mergeMessageUpdates/);
 
@@ -44,6 +60,8 @@ const apiSource = await readFile(
 assert.match(apiSource, /@GetMapping\("\/messages\/sync"\)/);
 assert.match(apiSource, /@PostMapping\("\/messages\/delivered"\)/);
 assert.match(apiSource, /@PostMapping\("\/messages\/seen"\)/);
+assert.match(apiSource, /sender_user\.role AS sender_role/);
+assert.match(apiSource, /COALESCE\(sender_user\.name,m\.sender\) AS sender_name/);
 assert.match(apiSource, /COALESCE\(m\.delivered_at,CURRENT_TIMESTAMP\)/);
 assert.match(apiSource, /COALESCE\(m\.seen_at,CURRENT_TIMESTAMP\)/);
 assert.match(apiSource, /m\.patient_id=\?/);

@@ -98,6 +98,30 @@ async function verify() {
         }
     }
 
+    async function messageRecord(context, patientId, text) {
+        const path = patientId
+            ? '/messages/workspace?patient_id=' + encodeURIComponent(patientId)
+            : '/messages/workspace';
+        const workspace = await api(context, path);
+        const message = workspace.messages.find(row => row.message === text);
+        assert.ok(message, 'Message record was not returned by the workspace API.');
+        return message;
+    }
+
+    async function roleAppearance(page, message, outgoing, background) {
+        const row = bubble(page, message.message);
+        const role = message.sender_role.charAt(0) + message.sender_role.slice(1).toLowerCase();
+        await row.locator('.message-sender').getByText(message.sender_name, { exact: true }).waitFor();
+        await row.locator('.message-role').getByText(role, { exact: true }).waitFor();
+        assert.equal(await row.locator('.bubble').evaluate(element => getComputedStyle(element).backgroundColor), background);
+        const alignment = await row.evaluate(element => {
+            const thread = element.closest('.thread').getBoundingClientRect();
+            const bubbleGroup = element.getBoundingClientRect();
+            return { left: bubbleGroup.left - thread.left, right: thread.right - bubbleGroup.right };
+        });
+        assert.equal(alignment.right < alignment.left, outgoing);
+    }
+
     async function messageAction(page, text, action) {
         const row = bubble(page, text);
         await row.hover();
@@ -133,14 +157,21 @@ async function verify() {
 
         await recipient(staff.page);
         await send(staff.page, 'QA staff message');
+        const staffMessage = await messageRecord(staff.context, patient.id, 'QA staff message');
+        await roleAppearance(staff.page, staffMessage, true, 'rgb(220, 231, 211)');
         const originalId = await bubble(staff.page, 'QA staff message').getAttribute('data-message-id');
         const originalTime = await bubble(staff.page, 'QA staff message').locator('.message-timestamp').first().textContent();
         await patient.page.bringToFront();
         await patient.page.goto('/messages');
         await bubble(patient.page, 'QA staff message').waitFor();
+        await roleAppearance(patient.page, staffMessage, false, 'rgb(220, 231, 211)');
         await send(patient.page, 'QA patient reply');
+        const patientMessage = await messageRecord(patient.context, null, 'QA patient reply');
+        await roleAppearance(patient.page, patientMessage, true, 'rgb(240, 242, 238)');
         await staff.page.bringToFront();
+        await staff.page.setViewportSize({ width: 390, height: 810 });
         await bubble(staff.page, 'QA patient reply').waitFor();
+        await roleAppearance(staff.page, patientMessage, false, 'rgb(240, 242, 238)');
 
         await messageAction(staff.page, 'QA staff message', 'Edit Message');
         assert.equal(await dialog(staff.page).getByRole('textbox', { name: 'Message' }).inputValue(), 'QA staff message');
@@ -162,7 +193,6 @@ async function verify() {
         await staff.page.bringToFront();
         await bubble(staff.page, 'QA patient revision').getByText('Edited', { exact: true }).waitFor();
 
-        await staff.page.setViewportSize({ width: 390, height: 810 });
         const incoming = bubble(staff.page, 'QA patient revision');
         await incoming.hover();
         await incoming.getByRole('button', { name: 'Message actions' }).click();
@@ -194,6 +224,9 @@ async function verify() {
         await send(owner.page, 'QA unrelated owner message');
         await recipient(owner.page);
         await send(owner.page, 'QA owner message');
+        const ownerMessage = await messageRecord(owner.context, patient.id, 'QA owner message');
+        await roleAppearance(owner.page, ownerMessage, true, 'rgb(35, 75, 34)');
+        await roleAppearance(patient.page, ownerMessage, false, 'rgb(35, 75, 34)');
         await conversationAction(owner.page);
         await secondConfirmation(owner.page, 'Conversation', true);
         await owner.page.getByRole('status').filter({ hasText: 'Conversation deleted successfully.' }).waitFor();
@@ -239,7 +272,7 @@ async function verify() {
             '/messages/sync?patient_id=' + other.id)).map(message => ({ ...message, owned: false })));
         assert.deepEqual(errors, []);
         await api(owner.context, '/permissions/staff', 'PUT', prior);
-        console.log('PASS: Chrome Owner, Staff, and Patient workflows, two-step cancellation, mobile menu, and automatic archive refresh.');
+        console.log('PASS: Chrome Owner, Staff, and Patient roles, message bubble colors and alignment, messaging workflows, mobile menu, and automatic archive refresh.');
     } finally {
         await browser.close();
     }
