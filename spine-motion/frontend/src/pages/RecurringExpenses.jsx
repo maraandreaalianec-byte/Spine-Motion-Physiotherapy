@@ -6,13 +6,17 @@ import ExpenseDetails from '../components/ExpenseDetails';
 import { api, today } from '../services/api';
 import { canView, canWrite } from '../services/permissions';
 import { formatPaymentDate, paymentCents, paymentDecimal, paymentPeso } from '../services/paymentForm';
-import { estimatedMonthlyCents, recurringFrequencies, recurringStatus, unpaidOccurrenceDates } from '../services/recurringSchedule';
+import { formatExpenseAmountInput, parseExpenseAmount } from '../services/expenseAmount';
+import {
+    estimatedMonthlyCents, filterRecurringSchedules, recurringFrequencies, recurringStatus, unpaidOccurrenceDates,
+} from '../services/recurringSchedule';
 import { expenseCategoryStatus, isExpenseCategoryAvailable } from '../services/expenseCategoryStatus';
 
 const recurringPath = '/records/recurring';
 const expensesPath = '/records/expenses';
 const categoriesPath = '/records/categories';
 const pageSize = 10;
+const invalidRecurringAmountMessage = 'Please enter a valid recurring expense amount greater than ₱0.00.';
 
 const initialForm = () => ({
     category_id: '',
@@ -38,8 +42,7 @@ export default function RecurringExpenses({ user }) {
     const [statusFilter, setStatusFilter] = useState('All statuses');
     const [categoryFilter, setCategoryFilter] = useState('');
     const [frequencyFilter, setFrequencyFilter] = useState('');
-    const [dueFrom, setDueFrom] = useState('');
-    const [dueTo, setDueTo] = useState('');
+    const [dueDate, setDueDate] = useState('');
     const [page, setPage] = useState(1);
     const [form, setForm] = useState(null);
     const [selected, setSelected] = useState(null);
@@ -48,32 +51,21 @@ export default function RecurringExpenses({ user }) {
     const [errorMessage, setErrorMessage] = useState('');
     const [notice, setNotice] = useState('');
     const [busy, setBusy] = useState(false);
+    const [amountTouched, setAmountTouched] = useState(false);
     const inFlight = useRef(false);
     const schedules = data[recurringPath] || [];
     const expenses = data[expensesPath] || [];
     const categories = data[categoriesPath] || [];
     const clinicToday = today();
-    const queryText = query.trim().toLowerCase();
-    const invalidRange = dueFrom && dueTo && dueFrom > dueTo;
-
+    const amountCents = form ? parseExpenseAmount(form.amount) : null;
+    const amountInvalid = amountCents == null || amountCents <= 0n;
+    const amountError = form && ((amountTouched && amountInvalid)
+        || errorMessage === invalidRecurringAmountMessage) ? invalidRecurringAmountMessage : '';
+    const formError = errorMessage === invalidRecurringAmountMessage ? '' : errorMessage;
     const statusFor = schedule => recurringStatus(schedule, clinicToday);
-    const visible = useMemo(() => schedules.filter(schedule => {
-        const status = statusFor(schedule);
-        const statusMatch = statusFilter === 'All statuses'
-            || (statusFilter === 'Active' && schedule.active !== false && schedule.archived !== true && status !== 'Ended')
-            || statusFilter === status;
-        const searchMatch = !queryText || [
-            schedule.description, schedule.payee, schedule.category_name, schedule.notes, String(schedule.id),
-        ].some(value => String(value ?? '').toLowerCase().includes(queryText));
-        return statusMatch && searchMatch
-            && (!categoryFilter || String(schedule.category_id) === categoryFilter)
-            && (!frequencyFilter || schedule.frequency === frequencyFilter)
-            && (!dueFrom || schedule.next_due >= dueFrom)
-            && (!dueTo || schedule.next_due <= dueTo);
-    }).sort((left, right) => left.next_due.localeCompare(right.next_due)
-        || String(left.description).localeCompare(String(right.description))), [
-        schedules, statusFilter, queryText, categoryFilter, frequencyFilter, dueFrom, dueTo, clinicToday,
-    ]);
+    const visible = useMemo(() => filterRecurringSchedules(schedules, {
+        today: clinicToday, statusFilter, query, categoryFilter, frequencyFilter, dueDate,
+    }), [schedules, statusFilter, query, categoryFilter, frequencyFilter, dueDate, clinicToday]);
     useEffect(() => {
         setPage(current => Math.min(current, Math.max(1, Math.ceil(visible.length / pageSize))));
     }, [visible.length]);
@@ -81,6 +73,7 @@ export default function RecurringExpenses({ user }) {
     const dueSoonCount = schedules.filter(schedule => statusFor(schedule) === 'Due Soon').length;
     const activeSchedules = schedules.filter(schedule => schedule.active !== false && schedule.archived !== true
         && statusFor(schedule) !== 'Ended');
+    const hasActiveFilters = Boolean(query || statusFilter !== 'All statuses' || categoryFilter || frequencyFilter || dueDate);
     const monthlyEstimate = activeSchedules.reduce((total, schedule) => total + estimatedMonthlyCents(schedule), 0n);
     const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
     const pageRows = visible.slice((page - 1) * pageSize, page * pageSize);
@@ -90,14 +83,14 @@ export default function RecurringExpenses({ user }) {
         setStatusFilter('All statuses');
         setCategoryFilter('');
         setFrequencyFilter('');
-        setDueFrom('');
-        setDueTo('');
+        setDueDate('');
         setPage(1);
     }
 
     function startForm(schedule = null) {
         setErrorMessage('');
         setNotice('');
+        setAmountTouched(false);
         setForm(schedule ? {
             id: schedule.id,
             category_id: String(schedule.category_id),
@@ -137,9 +130,10 @@ export default function RecurringExpenses({ user }) {
     }
 
     async function saveSchedule(event) {
+        setAmountTouched(true);
         event.preventDefault();
         if (!form) return;
-        const amount = paymentCents(form.amount);
+        const amount = parseExpenseAmount(form.amount);
         const unchangedCategory = form.id && String(form.category_id) === form.originalCategoryId;
         if (!form.category_id || (!unchangedCategory && !categories.some(category => String(category.id) === String(form.category_id)
             && isExpenseCategoryAvailable(category)))) {
@@ -147,7 +141,7 @@ export default function RecurringExpenses({ user }) {
             return;
         }
         if (amount == null || amount <= 0n) {
-            setErrorMessage('Enter an amount greater than zero with up to two decimal places.');
+            setErrorMessage(invalidRecurringAmountMessage);
             return;
         }
         if (!form.next_due || !form.frequency) {
@@ -179,7 +173,7 @@ export default function RecurringExpenses({ user }) {
                 body: JSON.stringify(values),
             });
             setForm(null);
-        }, form.id ? 'Recurring schedule updated.' : 'Recurring schedule created.');
+        }, form.id ? 'Recurring expense updated successfully.' : 'Recurring expense added successfully.');
     }
 
     function changeStatus(schedule) {
@@ -224,7 +218,7 @@ export default function RecurringExpenses({ user }) {
                 <div className="recurring-heading-actions">
                     {canViewExpenses && <Link className="btn outline" to="/expenses">Expenses</Link>}
                     {canViewCategories && <Link className="btn outline" to="/categories">Categories</Link>}
-                    {writable && <button className="btn" type="button" onClick={() => startForm()}>Add Recurring Expense</button>}
+                    {writable && <button className="btn" type="button" onClick={() => startForm()}>+ Add Recurring Expense</button>}
                 </div>
             </Heading>
             {notice && <p className="notice" role="status">{notice}</p>}
@@ -263,15 +257,26 @@ export default function RecurringExpenses({ user }) {
                                 <option value="">All frequencies</option>
                                 {recurringFrequencies.map(frequency => <option key={frequency}>{frequency}</option>)}
                             </select>
-                            <label>Due from<input aria-label="Due from" type="date" value={dueFrom}
-                                onChange={event => { setDueFrom(event.target.value); setPage(1); }}/></label>
-                            <label>Due through<input aria-label="Due through" type="date" value={dueTo}
-                                onChange={event => { setDueTo(event.target.value); setPage(1); }}/></label>
-                            {(query || statusFilter !== 'All statuses' || categoryFilter || frequencyFilter || dueFrom || dueTo)
-                                && <button className="btn outline" type="button" onClick={clearFilters}>Clear filters</button>}
+                            <div className="recurring-date-filter">
+                                <label htmlFor="recurring-date-due">Date Due</label>
+                                <div className="recurring-date-control">
+                                    <input id="recurring-date-due" aria-label="Date Due" type="date" value={dueDate}
+                                        onChange={event => { setDueDate(event.target.value); setPage(1); }}/>
+                                    <span className="recurring-date-display" aria-hidden="true">
+                                        {dueDate ? formatPaymentDate(dueDate) : 'All dates'}
+                                    </span>
+                                    {dueDate && <button className="recurring-date-clear" type="button"
+                                        aria-label="Clear Date Due" title="Clear Date Due"
+                                        onClick={() => { setDueDate(''); setPage(1); }}>×</button>}
+                                </div>
+                            </div>
+                            <div className={`recurring-clear-filters-slot${hasActiveFilters ? ' is-visible' : ''}`}>
+                                <button className="btn outline" type="button" onClick={clearFilters}
+                                    disabled={!hasActiveFilters} aria-hidden={!hasActiveFilters}
+                                    tabIndex={hasActiveFilters ? 0 : -1}>Clear filters</button>
+                            </div>
                         </div>
-                        {invalidRange ? <p className="error" role="alert">The end date must be on or after the start date.</p>
-                            : pageRows.length ? <>
+                        {pageRows.length ? <>
                                 <div className="tablewrap">
                                     <table className="recurring-table">
                                         <thead><tr>
@@ -324,22 +329,27 @@ export default function RecurringExpenses({ user }) {
                                             onClick={() => setPage(current => Math.min(pageCount, current + 1))}>Next</button></div>
                                 </div>
                             </> : <div className="empty recurring-empty">
-                                <h3>{schedules.length ? 'No matching schedules' : 'No recurring schedules yet'}</h3>
+                                <h3>{schedules.length ? 'No matching recurring expenses found.' : 'No recurring expenses recorded yet.'}</h3>
                                 <p>{schedules.length ? 'Adjust the search or filters to see other schedules.'
-                                    : 'Add a schedule to keep regular clinic expenses visible and easier to reconcile.'}</p>
-                                {schedules.length > 0 && <button className="btn outline" type="button" onClick={clearFilters}>Clear filters</button>}
-                                {!schedules.length && writable && <button className="btn" type="button" onClick={() => startForm()}>Add Recurring Expense</button>}
+                                    : 'Manage regularly scheduled clinic expenses in one place.'}</p>
                             </div>}
                     </section>
                 </>}
         </main>
-        {form && <Modal title={form.id ? 'Edit recurring schedule' : 'Add recurring schedule'}
-            close={closeForm} className="recurring-modal">
+        {form && <Modal title={form.id ? 'Edit Recurring Expense' : 'Add Recurring Expense'}
+            close={closeForm} className="expense-modal recurring-modal">
             <form className="finance-overlay recurring-form" onSubmit={saveSchedule}>
-                <p className="muted">Set the amount and timing for a regular clinic expense. Each recorded payment becomes an expense transaction.</p>
-                {errorMessage && <p className="error" role="alert">{errorMessage}</p>}
+                <p className="muted recurring-form-intro">
+                    {form.id
+                        ? 'Update the details for this regularly scheduled clinic expense.'
+                        : 'Set up a regularly scheduled clinic expense.'}
+                </p>
                 <div className="formgrid">
-                    <div className="expense-category-field">
+                    <label className="field recurring-expense-name-field">Expense Name *
+                        <input required maxLength={255} value={form.description} disabled={busy}
+                            onChange={event => setForm(current => ({ ...current, description: event.target.value }))}/>
+                    </label>
+                    <div className="expense-category-field recurring-category-field">
                         {canViewCategories ? <ExpenseCategoryPicker categories={categories} value={form.category_id}
                             keepCategoryId={form.originalCategoryId} loading={loading && !data[categoriesPath]}
                             error={error && !data[categoriesPath] ? 'Unable to load categories.' : ''}
@@ -348,52 +358,74 @@ export default function RecurringExpenses({ user }) {
                             : <label className="field">Category<input value={form.category_name || 'Current category'}
                                 disabled readOnly/></label>}
                     </div>
-                    <label className="field">Description *
-                        <input required maxLength={255} value={form.description} disabled={busy}
-                            onChange={event => setForm(current => ({ ...current, description: event.target.value }))}/>
-                    </label>
-                    <label className="field">Amount (PHP) *
-                        <div className="income-amount-input"><span aria-hidden="true">₱</span><input required
-                            inputMode="decimal" pattern="[0-9]{1,12}(\\.[0-9]{1,2})?" placeholder="0.00"
+                    <label className="field recurring-amount-field">Amount (PHP) *
+                        <div className="income-amount-input"><span aria-hidden="true">₱</span><input
+                            type="text" inputMode="decimal" autoComplete="off" maxLength={20} placeholder="0.00"
+                            aria-required="true" aria-invalid={String(amountTouched && amountInvalid)}
+                            aria-describedby="recurring-amount-help recurring-amount-error"
                             value={form.amount} disabled={busy}
-                            onChange={event => setForm(current => ({ ...current, amount: event.target.value }))}/></div>
+                            onChange={event => {
+                                setForm(current => ({ ...current, amount: event.target.value }));
+                                if (errorMessage === invalidRecurringAmountMessage) setErrorMessage('');
+                            }}
+                            onFocus={() => {
+                                setAmountTouched(false);
+                                if (errorMessage === invalidRecurringAmountMessage) setErrorMessage('');
+                            }}
+                            onBlur={event => {
+                                setAmountTouched(true);
+                                setForm(current => ({ ...current, amount: formatExpenseAmountInput(event.target.value) }));
+                            }}/></div>
+                        <div className="recurring-field-support">
+                            <small id="recurring-amount-help" className="muted">Amount payable per occurrence.</small>
+                            <small id="recurring-amount-error"
+                                className={amountError ? 'expense-amount-feedback is-error' : 'expense-amount-feedback'}
+                                role={amountError ? 'alert' : undefined}
+                                aria-live="polite">{amountError || '\u00a0'}</small>
+                        </div>
                     </label>
-                    <label className="field">Frequency *
-                        <select required value={form.frequency} disabled={busy}
+                    <label className="field recurring-frequency-field">Frequency *
+                        <select aria-describedby="recurring-frequency-help" required value={form.frequency} disabled={busy}
                             onChange={event => setForm(current => ({ ...current, frequency: event.target.value }))}>
                             {recurringFrequencies.map(frequency => <option key={frequency}>{frequency}</option>)}
                         </select>
+                        <div className="recurring-field-support">
+                            <small id="recurring-frequency-help" className="muted">How often the expense is due.</small>
+                            <small className="expense-amount-feedback" aria-hidden="true">&nbsp;</small>
+                        </div>
                     </label>
-                    <label className="field">Next due date *
-                        <input type="date" required value={form.next_due}
-                            disabled={busy || Boolean(form.id && form.next_due <= clinicToday)}
-                            onChange={event => setForm(current => ({ ...current, next_due: event.target.value }))}/>
+                    <label className="field recurring-due-field">Date Due *
+                        <div className="recurring-date-control">
+                            <input aria-label="Date Due" type="date" required value={form.next_due}
+                                disabled={busy || Boolean(form.id && form.next_due <= clinicToday)}
+                                onChange={event => setForm(current => ({ ...current, next_due: event.target.value }))}/>
+                            <span className="recurring-date-display" aria-hidden="true">
+                                {form.next_due ? formatPaymentDate(form.next_due) : 'Select a date'}
+                            </span>
+                        </div>
                         {form.id && form.next_due <= clinicToday && <small className="muted">Resolve the current occurrence before rescheduling.</small>}
                     </label>
-                    <label className="field">Status
+                    <label className="field recurring-status-field">Status
                         <select value={form.active ? 'active' : 'inactive'} disabled={busy}
                             onChange={event => setForm(current => ({ ...current, active: event.target.value === 'active' }))}>
                             <option value="active">Active</option><option value="inactive">Inactive</option>
                         </select>
                     </label>
-                    <label className="field">End date
-                        <input type="date" value={form.end_date} disabled={busy}
-                            onChange={event => setForm(current => ({ ...current, end_date: event.target.value }))}/>
-                        <small className="muted">Optional; the schedule ends after this date.</small>
-                    </label>
-                    <label className="field">Payee / supplier
+                    <label className="field recurring-payee-field">Payee / Supplier
                         <input maxLength={255} value={form.payee} disabled={busy}
                             onChange={event => setForm(current => ({ ...current, payee: event.target.value }))}/>
                     </label>
-                    <label className="field recurring-notes-field">Notes
+                    <label className="field recurring-notes-field">Notes (Optional)
                         <textarea rows={3} value={form.notes} disabled={busy}
                             onChange={event => setForm(current => ({ ...current, notes: event.target.value }))}/>
                     </label>
                 </div>
+                <p className={formError ? 'error expense-form-error' : 'expense-form-error'}
+                    role={formError ? 'alert' : undefined} aria-live="polite">{formError || '\u00a0'}</p>
                 <div className="formactions">
                     <button className="btn outline" type="button" disabled={busy} onClick={closeForm}>Cancel</button>
                     <button className="btn" type="submit" disabled={busy || (!canViewCategories && !form.id)}>
-                        {busy ? 'Saving…' : form.id ? 'Save changes' : 'Create schedule'}
+                        {busy ? 'Saving…' : form.id ? 'Save Changes' : 'Save Recurring Expense'}
                     </button>
                 </div>
             </form>

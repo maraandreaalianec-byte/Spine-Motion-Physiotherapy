@@ -15,6 +15,9 @@ async function verify() {
     const dialog = page => page.getByRole('dialog');
     const row = (page, id) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: '#' + id, exact: true }) });
     const pageErrors = [];
+    let expenseOverlayReference;
+    let expenseFocusReference;
+    let expenseInvalidAmountReference;
 
     async function session() {
         const context = await browser.newContext({ baseURL: url.origin });
@@ -56,6 +59,193 @@ async function verify() {
 
     async function close(page) {
         await dialog(page).getByRole('button', { name: 'Close', exact: true }).click();
+    }
+
+    async function captureOverlayStyles(page, selectors) {
+        await page.locator('.modal.expense-modal').evaluate(modal => {
+            if (modal.contains(document.activeElement)) document.activeElement.blur();
+        });
+        return page.locator('.modal.expense-modal').evaluate((modal, targets) => {
+            const properties = [
+                'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'color',
+                'backgroundColor', 'textAlign', 'borderTopWidth', 'borderTopStyle', 'borderTopColor',
+                'borderRightWidth', 'borderRightStyle', 'borderRightColor', 'borderBottomWidth',
+                'borderBottomStyle', 'borderBottomColor', 'borderLeftWidth', 'borderLeftStyle',
+                'borderLeftColor', 'borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius',
+                'borderBottomRightRadius', 'borderBottomLeftRadius', 'paddingTop', 'paddingRight',
+                'paddingBottom', 'paddingLeft', 'boxSizing', 'minHeight', 'height', 'boxShadow',
+                'transitionProperty', 'transitionDuration', 'visibility', 'overflowX', 'overflowY', 'width',
+                'position', 'top', 'right', 'bottom', 'left', 'transform', 'opacity', 'appearance',
+                'display', 'filter', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+            ];
+            const read = target => {
+                const selector = typeof target === 'string' ? target : target.selector;
+                const pseudo = typeof target === 'string' ? undefined : target.pseudo;
+                const element = selector === '$modal' ? modal : modal.querySelector(selector);
+                if (!element) throw new Error('Missing overlay style target: ' + selector);
+                const style = getComputedStyle(element, pseudo);
+                const rect = element.getBoundingClientRect();
+                return {
+                    style: Object.fromEntries(properties.map(property => [property, style[property]])),
+                    rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+                };
+            };
+            return Object.fromEntries(Object.entries(targets).map(([name, target]) => [name, read(target)]));
+        }, selectors);
+    }
+
+    async function captureFocusedControlStyles(page, selector) {
+        return page.locator('.modal.expense-modal').locator(selector).evaluate(element => {
+            element.focus();
+            const style = getComputedStyle(element);
+            const result = { borderColor: style.borderColor, boxShadow: style.boxShadow };
+            element.blur();
+            return result;
+        });
+    }
+
+    async function captureInvalidAmountStyles(modal) {
+        return modal.locator('input[aria-invalid="true"]').evaluate(input => ({
+            borderColor: getComputedStyle(input).borderColor,
+            boxShadow: getComputedStyle(input).boxShadow,
+            messageColor: getComputedStyle(input.closest('.field').querySelector('.expense-amount-feedback')).color,
+        }));
+    }
+
+    function assertStyleMatches(actual, reference, name, properties) {
+        for (const property of properties) {
+            assert.equal(actual.style[property], reference.style[property], `${name} ${property}`);
+        }
+    }
+
+    async function assertRecurringOverlayLayout(page, reference, singleColumn) {
+        const styles = await captureOverlayStyles(page, {
+            modal: '$modal',
+            title: '.pagehead h2',
+            close: '.pagehead > button',
+            intro: '.recurring-form-intro',
+            label: '.recurring-payee-field',
+            categoryLabel: '.recurring-category-field .searchable-picker > label',
+            textInput: '.recurring-expense-name-field > input',
+            categoryInput: '.recurring-category-field .searchable-picker-input > input',
+            amountInput: '.recurring-amount-field .income-amount-input > input',
+            amountPrefix: '.recurring-amount-field .income-amount-input > span',
+            select: '.recurring-frequency-field > select',
+            dateInput: '.recurring-due-field .recurring-date-control > input',
+            dateDisplay: '.recurring-date-display',
+            dateIndicator: { selector: '.recurring-due-field .recurring-date-control > input', pseudo: '::-webkit-calendar-picker-indicator' },
+            notes: '.recurring-notes-field > textarea',
+            helper: '#recurring-amount-help',
+            amountFeedback: '#recurring-amount-error',
+            formError: '.expense-form-error',
+            cancel: '.formactions button[type="button"]',
+            save: '.formactions button[type="submit"]',
+            amountPlaceholder: { selector: '.recurring-amount-field input', pseudo: '::placeholder' },
+        });
+        const geometry = await page.locator('.modal.recurring-modal').evaluate(modal => {
+            const form = modal.querySelector('.recurring-form');
+            const grid = form.querySelector('.formgrid');
+            const bounds = selector => {
+                const element = form.querySelector(selector);
+                const rect = element.getBoundingClientRect();
+                return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+            };
+            return {
+                modal: {
+                    width: modal.getBoundingClientRect().width,
+                    clientWidth: modal.clientWidth,
+                    scrollWidth: modal.scrollWidth,
+                    viewportWidth: innerWidth,
+                },
+                columns: getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length,
+                grid: bounds('.formgrid'),
+                expenseName: bounds('.recurring-expense-name-field > input'),
+                category: bounds('.recurring-category-field .searchable-picker-input > input'),
+                amount: bounds('.recurring-amount-field .income-amount-input > input'),
+                frequency: bounds('.recurring-frequency-field > select'),
+                dateDue: bounds('.recurring-due-field .recurring-date-control > input'),
+                dateDisplay: bounds('.recurring-due-field .recurring-date-display'),
+                status: bounds('.recurring-status-field > select'),
+                payee: bounds('.recurring-payee-field > input'),
+                notes: bounds('.recurring-notes-field > textarea'),
+                amountHelp: bounds('#recurring-amount-help'),
+                frequencyHelp: bounds('#recurring-frequency-help'),
+            };
+        });
+        const allProperties = [
+            'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'color',
+            'backgroundColor', 'textAlign', 'borderTopWidth', 'borderTopStyle', 'borderTopColor',
+            'borderRightWidth', 'borderRightStyle', 'borderRightColor', 'borderBottomWidth',
+            'borderBottomStyle', 'borderBottomColor', 'borderLeftWidth', 'borderLeftStyle',
+            'borderLeftColor', 'borderTopLeftRadius', 'borderTopRightRadius',
+            'borderBottomRightRadius', 'borderBottomLeftRadius', 'paddingTop', 'paddingRight',
+            'paddingBottom', 'paddingLeft', 'boxSizing', 'minHeight', 'height', 'boxShadow',
+            'transitionProperty', 'transitionDuration', 'visibility',
+        ];
+        const typographyProperties = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'color'];
+        const responsiveProperties = singleColumn ? allProperties.filter(property => property !== 'width') : allProperties;
+        const compare = (actualName, referenceName, properties = responsiveProperties) =>
+            assertStyleMatches(styles[actualName], reference[referenceName], actualName, properties);
+        compare('modal', 'modal', [
+            'backgroundColor', 'borderTopWidth', 'borderTopStyle', 'borderTopColor',
+            'borderRadius', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+            'boxSizing', 'boxShadow', 'overflowX', 'overflowY', ...(singleColumn ? [] : ['width']),
+        ]);
+        compare('title', 'title', typographyProperties);
+        compare('close', 'close');
+        compare('intro', 'intro', typographyProperties);
+        compare('label', 'label', typographyProperties);
+        compare('categoryLabel', 'categoryLabel', typographyProperties);
+        compare('textInput', 'textInput');
+        compare('categoryInput', 'categoryInput');
+        compare('amountInput', 'amountInput');
+        compare('amountPrefix', 'amountPrefix', [
+            'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color',
+            'position', 'top', 'right', 'bottom', 'left', 'transform',
+        ]);
+        compare('select', 'select');
+        compare('dateInput', 'dateInput', responsiveProperties.filter(property => property !== 'color'));
+        compare('dateDisplay', 'dateInput', typographyProperties);
+        compare('dateIndicator', 'dateIndicator', [
+            'display', 'position', 'top', 'right', 'bottom', 'left', 'width', 'height',
+            'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'opacity', 'color', 'filter',
+        ]);
+        compare('notes', 'notes');
+        compare('helper', 'helper', typographyProperties);
+        compare('amountFeedback', 'amountFeedback');
+        compare('formError', 'formError');
+        compare('cancel', 'cancel');
+        compare('save', 'save', allProperties.filter(property => property !== 'width'));
+        compare('amountPlaceholder', 'amountPlaceholder', typographyProperties);
+
+        assert.ok(geometry.modal.width <= geometry.modal.viewportWidth);
+        assert.ok(geometry.modal.scrollWidth <= geometry.modal.clientWidth + 1);
+        if (!singleColumn) assert.equal(styles.modal.rect.width, reference.modal.rect.width);
+        assert.equal(styles.close.rect.width, reference.close.rect.width);
+        assert.equal(styles.close.rect.height, reference.close.rect.height);
+        assert.equal(styles.cancel.rect.height, reference.cancel.rect.height);
+        assert.equal(styles.save.rect.height, reference.save.rect.height);
+        assert.equal(geometry.amountHelp.y, geometry.frequencyHelp.y);
+        assert.equal(geometry.amount.height, geometry.frequency.height);
+        assert.equal(geometry.dateDue.height, geometry.status.height);
+        assert.ok(geometry.dateDisplay.x + geometry.dateDisplay.width
+            <= geometry.dateDue.x + geometry.dateDue.width - 24);
+        assert.deepEqual(await captureFocusedControlStyles(page, '.recurring-expense-name-field > input'),
+            expenseFocusReference);
+        assert.equal(geometry.columns, singleColumn ? 1 : 2);
+        if (!singleColumn) {
+            for (const [left, right] of [
+                [geometry.expenseName, geometry.category],
+                [geometry.amount, geometry.frequency],
+                [geometry.dateDue, geometry.status],
+            ]) {
+                assert.equal(left.y, right.y);
+                assert.equal(left.width, right.width);
+                assert.equal(left.height, right.height);
+            }
+        }
+        assert.equal(geometry.payee.width, geometry.grid.width);
+        assert.equal(geometry.notes.width, geometry.grid.width);
     }
 
     try {
@@ -101,6 +291,29 @@ async function verify() {
         await page.getByRole('button', { name: 'Record Expense', exact: true }).click();
         await pickCategory(page, 'Utilities');
         const overlay = dialog(page);
+        expenseOverlayReference = await captureOverlayStyles(page, {
+            modal: '$modal',
+            title: '.pagehead h2',
+            close: '.pagehead > button',
+            intro: '.expense-intro',
+            label: 'label[for="expense-payee"]',
+            categoryLabel: '.expense-category-field .searchable-picker > label',
+            textInput: '#expense-payee',
+            categoryInput: '.expense-category-field .searchable-picker-input > input',
+            amountInput: '#expense-amount',
+            amountPrefix: '.income-amount-input > span',
+            select: '#expense-payment_method',
+            dateInput: '#expense-transaction_date',
+            dateIndicator: { selector: '#expense-transaction_date', pseudo: '::-webkit-calendar-picker-indicator' },
+            notes: '#expense-notes',
+            helper: '#expense-amount-help',
+            amountFeedback: '#expense-amount-error',
+            formError: '.expense-form-error',
+            cancel: '.formactions button[type="button"]',
+            save: '.formactions button[type="submit"]',
+            amountPlaceholder: { selector: '#expense-amount', pseudo: '::placeholder' },
+        });
+        expenseFocusReference = await captureFocusedControlStyles(page, '#expense-payee');
         await overlay.getByLabel(/Payee/).fill(original.payee);
         await overlay.getByLabel('Description', { exact: true }).fill(original.description);
         await overlay.getByLabel(/Amount \(PHP\)/).fill('0.00');
@@ -109,6 +322,7 @@ async function verify() {
         await overlay.getByLabel('Reference Number').fill(original.reference_no);
         await overlay.getByRole('button', { name: 'Save Expense' }).click();
         await overlay.getByRole('alert').filter({ hasText: 'Please enter a valid expense amount greater than ₱0.00.' }).waitFor();
+        expenseInvalidAmountReference = await captureInvalidAmountStyles(overlay);
         const amount = overlay.getByLabel(/Amount \(PHP\)/);
         for (const [typed, formatted] of [
             ['500', '500.00'], ['500.5', '500.50'], ['1,500', '1,500.00'], ['12,500.75', '12,500.75'],
@@ -204,16 +418,107 @@ async function verify() {
         await overlay.getByText(/legacy filename reference/).waitFor();
         assert.equal(await overlay.getByRole('link', { name: 'Download receipt' }).count(), 0);
 
-        const schedule = await api(owner, recurring, 'POST', { category_id: utilities.id, description: 'Fictional monthly bill',
-            amount: '33.25', next_due: date, frequency: 'Monthly' });
+        assert.equal((await api(owner, recurring)).length, 0);
+        await page.goto('/recurring');
+        await page.getByRole('heading', { name: 'No recurring expenses recorded yet.', exact: true }).waitFor();
+        await page.getByText('Manage regularly scheduled clinic expenses in one place.', { exact: true }).waitFor();
+        assert.equal(await page.getByRole('button', { name: '+ Add Recurring Expense', exact: true }).count(), 1);
+        assert.equal(await page.getByRole('button', { name: /Add Recurring Expense/ }).count(), 1);
+
+        const legacySchedule = await api(owner, recurring, 'POST', { category_id: utilities.id,
+            description: 'Fictional ending monthly bill', amount: '33.25', next_due: '2025-11-27',
+            frequency: 'Monthly', end_date: '2027-01-31' });
         assert.equal((await api(owner, expenses)).length, 3);
         await page.goto('/recurring');
         await page.getByRole('heading', { name: 'Recurring expenses', exact: true }).waitFor();
+        const legacyScheduleRow = page.getByRole('row').filter({ hasText: 'Fictional ending monthly bill' });
+        await legacyScheduleRow.getByRole('button', { name: 'Edit', exact: true }).click();
+        const recurringOverlay = dialog(page);
+        const desktopViewport = page.viewportSize();
+        await assertRecurringOverlayLayout(page, expenseOverlayReference, false);
+        await page.setViewportSize({ width: 390, height: 800 });
+        await assertRecurringOverlayLayout(page, expenseOverlayReference, true);
+        await page.setViewportSize(desktopViewport);
+        assert.equal(await recurringOverlay.getByLabel('Date Due').count(), 1);
+        assert.equal(await recurringOverlay.getByLabel('End date').count(), 0);
+        assert.equal(await recurringOverlay.locator('input[type=date]').count(), 1);
+        assert.equal(await recurringOverlay.locator('.recurring-date-display').innerText(), 'Nov 27, 2025');
+        await recurringOverlay.getByLabel(/Notes/).fill('Keep the legacy end date.');
+        await recurringOverlay.getByRole('button', { name: 'Save Changes' }).click();
+        await page.getByRole('status').filter({ hasText: 'Recurring expense updated successfully.' }).waitFor();
+        assert.equal((await api(owner, recurring)).find(row => row.id === legacySchedule.id).end_date, '2027-01-31');
+
+        await page.getByRole('button', { name: '+ Add Recurring Expense', exact: true }).click();
+        const recurringForm = dialog(page);
+        await assertRecurringOverlayLayout(page, expenseOverlayReference, false);
+        await page.setViewportSize({ width: 390, height: 800 });
+        await assertRecurringOverlayLayout(page, expenseOverlayReference, true);
+        await page.setViewportSize(desktopViewport);
+        await pickCategory(page, 'Utilities');
+        await recurringForm.getByLabel('Expense Name').fill('Fictional monthly bill');
+        await recurringForm.getByLabel('Frequency').selectOption('Monthly');
+        await recurringForm.getByLabel('Date Due').fill(date);
+        const recurringAmount = recurringForm.getByLabel(/Amount \(PHP\)/);
+        await recurringAmount.fill('0.00');
+        await recurringForm.getByRole('button', { name: 'Save Recurring Expense' }).click();
+        await recurringForm.getByRole('alert')
+            .filter({ hasText: 'Please enter a valid recurring expense amount greater than ₱0.00.' }).waitFor();
+        assert.deepEqual(await captureInvalidAmountStyles(recurringForm), expenseInvalidAmountReference);
+        for (const [typed, formatted] of [
+            ['500', '500.00'], ['750.50', '750.50'], ['1500', '1,500.00'],
+            ['12000', '12,000.00'], ['12500.75', '12,500.75'], ['12,500.75', '12,500.75'],
+        ]) {
+            await recurringAmount.fill(typed);
+            await recurringAmount.evaluate(input => input.blur());
+            assert.equal(await recurringAmount.inputValue(), formatted);
+        }
+        await recurringAmount.fill('33.25');
+        await recurringAmount.evaluate(input => input.blur());
+        await recurringForm.getByLabel(/Notes/).fill('Utility renewal details');
+        await recurringForm.getByRole('button', { name: 'Save Recurring Expense' }).click();
+        await page.getByRole('status').filter({ hasText: 'Recurring expense added successfully.' }).waitFor();
+        const schedule = (await api(owner, recurring)).find(row => row.description === 'Fictional monthly bill');
+        assert.ok(schedule);
+        assert.equal(String(schedule.amount), '33.25');
+        assert.equal(schedule.frequency, 'Monthly');
+        assert.equal(schedule.next_due, date);
+        assert.equal(schedule.end_date, null);
+
+        await page.goto('/recurring');
+        await page.getByRole('heading', { name: 'Recurring expenses', exact: true }).waitFor();
         const scheduleRow = page.getByRole('row').filter({ hasText: 'Fictional monthly bill' });
+        const dueDateInput = page.getByLabel('Date Due');
+        const dueDateControl = page.locator('.recurring-date-filter .recurring-date-control');
+        assert.equal(await page.locator('.recurring-date-display').first().innerText(), 'All dates');
+        const initialDateBox = await dueDateControl.boundingBox();
+        await dueDateInput.click();
+        await dueDateInput.fill(date);
+        assert.equal(await page.locator('.recurring-date-display').innerText(), 'Nov 28, 2025');
+        const selectedDateBox = await dueDateControl.boundingBox();
+        assert.equal(selectedDateBox.width, initialDateBox.width);
+        assert.equal(selectedDateBox.height, initialDateBox.height);
+        const dateTextBox = await page.locator('.recurring-date-filter .recurring-date-display').boundingBox();
+        const clearDateBox = await page.getByRole('button', { name: 'Clear Date Due' }).boundingBox();
+        assert.ok(dateTextBox.x + dateTextBox.width < clearDateBox.x);
+        assert.equal(await scheduleRow.count(), 1);
+        await page.getByRole('button', { name: 'Clear Date Due' }).click();
+        assert.equal(await page.locator('.recurring-date-display').first().innerText(), 'All dates');
+        await dueDateInput.fill(date);
+        await page.getByLabel('Search recurring schedules').fill('Fictional monthly bill');
+        await page.getByLabel('Filter by category').selectOption(String(utilities.id));
+        await page.getByLabel('Filter by frequency').selectOption('Monthly');
+        await page.getByLabel('Date Due').fill('2025-11-27');
+        await page.getByRole('heading', { name: 'No matching recurring expenses found.', exact: true }).waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Clear filters' }).count(), 1);
+        assert.equal(await page.locator('.recurring-empty button').count(), 0);
+        await page.getByRole('button', { name: 'Clear Date Due' }).click();
+        assert.equal(await scheduleRow.count(), 1);
+        await page.getByRole('button', { name: 'Clear filters' }).click();
+        assert.equal(await scheduleRow.count(), 1);
         await scheduleRow.getByRole('button', { name: 'Edit', exact: true }).click();
         await dialog(page).getByLabel(/Notes/).fill('Utility renewal details');
-        await dialog(page).getByRole('button', { name: 'Save changes' }).click();
-        await page.getByRole('status').filter({ hasText: 'Recurring schedule updated.' }).waitFor();
+        await dialog(page).getByRole('button', { name: 'Save Changes' }).click();
+        await page.getByRole('status').filter({ hasText: 'Recurring expense updated successfully.' }).waitFor();
         await scheduleRow.getByRole('link', { name: 'Record due' }).click();
         await overlay.getByText('Recurring occurrence due Nov 28, 2025').waitFor();
         await page.waitForFunction(() => document.querySelector('[placeholder="Select expense category..."]')?.value === 'Utilities');

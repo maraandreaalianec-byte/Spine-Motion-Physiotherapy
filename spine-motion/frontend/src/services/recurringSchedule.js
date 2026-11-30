@@ -106,6 +106,31 @@ export function recurringStatus(schedule, today) {
     return days <= 7 ? 'Due Soon' : 'Upcoming';
 }
 
+export function filterRecurringSchedules(schedules, {
+    today,
+    statusFilter = 'All statuses',
+    query = '',
+    categoryFilter = '',
+    frequencyFilter = '',
+    dueDate = '',
+}) {
+    const queryText = String(query).trim().toLowerCase();
+    return schedules.filter(schedule => {
+        const status = recurringStatus(schedule, today);
+        const statusMatch = statusFilter === 'All statuses'
+            || (statusFilter === 'Active' && schedule.active !== false && schedule.archived !== true && status !== 'Ended')
+            || statusFilter === status;
+        const searchMatch = !queryText || [
+            schedule.description, schedule.payee, schedule.category_name, schedule.notes, String(schedule.id),
+        ].some(value => String(value ?? '').toLowerCase().includes(queryText));
+        return statusMatch && searchMatch
+            && (!categoryFilter || String(schedule.category_id) === String(categoryFilter))
+            && (!frequencyFilter || schedule.frequency === frequencyFilter)
+            && (!dueDate || schedule.next_due === dueDate);
+    }).sort((left, right) => left.next_due.localeCompare(right.next_due)
+        || String(left.description).localeCompare(String(right.description)));
+}
+
 export function estimatedMonthlyCents(schedule) {
     const amount = paymentCents(schedule.amount);
     if (amount == null || amount < 0n) return 0n;

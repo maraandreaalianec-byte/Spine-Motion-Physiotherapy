@@ -39,6 +39,8 @@ import java.sql.PreparedStatement;
 @RequestMapping("/api")
 public class ClinicApi {
     private static final ZoneId CLINIC_TIME_ZONE = ZoneId.of("Asia/Manila");
+    private static final String INVALID_RECURRING_AMOUNT =
+        "Please enter a valid recurring expense amount greater than ₱0.00.";
     private static final String PATIENT_DELETE_PERMISSION = "patient_delete";
     private static final String TEMPORARY_PATIENT_PASSWORD = "123456";
     private static final String ACTIVATION_USER = "activationUser";
@@ -1329,6 +1331,7 @@ public class ClinicApi {
             Object v = b.get(k);
             if (v == null || v.toString().isBlank()) {
                 if ((create || b.containsKey(k)) && truth(f.get("required"))) {
+                    if (t.equals("recurring") && k.equals("amount")) throw bad(INVALID_RECURRING_AMOUNT);
                     if (t.equals("expenses") && k.equals("amount")) {
                         throw bad("Please enter a valid expense amount greater than ₱0.00.");
                     }
@@ -1344,7 +1347,8 @@ public class ClinicApi {
                 if (!v.toString().matches("[0-9]{1,12}(\\.[0-9]{1,2})?")) {
                     throw bad(t.equals("services") ? "Enter a nonnegative rate with up to two decimal places."
                         : t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00."
-                            : "Enter an amount greater than zero with up to two decimal places.");
+                            : t.equals("recurring") ? INVALID_RECURRING_AMOUNT
+                                : "Enter an amount greater than zero with up to two decimal places.");
                 }
             }
             if (type.equals("number")) {
@@ -2344,7 +2348,8 @@ public class ClinicApi {
             v.putIfAbsent("active", true);
         }
         if (Set.of("income", "expenses", "recurring").contains(t) && dec(v.get("amount")).signum() <= 0) {
-            throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00." : "Amount must be positive");
+            throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00."
+                : t.equals("recurring") ? INVALID_RECURRING_AMOUNT : "Amount must be positive");
         }
         if (t.equals("reminders") && dec(v.get("minutes_before")).signum() <= 0) throw bad("Reminder timing must be positive");
         long rid = insert(t, v);
@@ -2441,7 +2446,8 @@ public class ClinicApi {
         }
         if (Set.of("income", "expenses", "recurring").contains(t) && v.containsKey("amount")
             && dec(v.get("amount")).signum() <= 0) {
-            throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00." : "Amount must be positive");
+            throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00."
+                : t.equals("recurring") ? INVALID_RECURRING_AMOUNT : "Amount must be positive");
         }
         if (t.equals("reminders") && v.containsKey("minutes_before") && dec(v.get("minutes_before")).signum() <= 0) {
             throw bad("Reminder timing must be positive");
