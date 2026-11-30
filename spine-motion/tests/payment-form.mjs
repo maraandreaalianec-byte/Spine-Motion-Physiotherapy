@@ -9,7 +9,7 @@ assert.equal(paymentCents('1e3'), null);
 assert.equal(paymentDecimal(paymentCents('0.30') - paymentCents('0.10')), '0.20');
 assert.equal(paymentPeso(250050n), '\u20B12,500.50');
 assert.equal(paymentPeso(99999999999999n), '\u20B1999,999,999,999.99');
-assert.equal(formatPaymentDate('2026-12-02'), 'December 2, 2026');
+assert.equal(formatPaymentDate('2026-12-02'), 'Dec 02, 2026');
 assert.equal(formatPaymentDate('2026-02-29'), '—');
 
 const items = [{ id: 1, name: 'Maria Cadungog' }, { id: 25, name: 'Andrea Santos' }];

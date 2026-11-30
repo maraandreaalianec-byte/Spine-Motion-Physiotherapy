@@ -1,4 +1,5 @@
 import { appointmentDateValue, appointmentTimeValue } from './appointmentDisplay.js';
+import { formatDateOnly, formatDateTime } from './dateTimeFormatting.js';
 import { normalizePatientSearch } from './patientSearch.js';
 
 export function searchNotePrograms(programs, query) {
@@ -6,22 +7,12 @@ export function searchNotePrograms(programs, query) {
     return programs.filter(program => normalizePatientSearch(program.name).includes(term));
 }
 
-const dateFormat = new Intl.DateTimeFormat('en-US', {
-    dateStyle: 'long', timeZone: 'Asia/Manila',
-});
-const timestampFormat = new Intl.DateTimeFormat('en-US', {
-    dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Manila',
-});
-
 export function noteDate(value) {
-    const date = appointmentDateValue(value);
-    return date ? dateFormat.format(new Date(date + 'T00:00:00Z')) : '—';
+    return formatDateOnly(value);
 }
 
 export function noteTimestamp(value) {
-    if (!value) return '—';
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? '—' : timestampFormat.format(date);
+    return formatDateTime(value);
 }
 
 export function eligibleNoteAppointment(appointment) {

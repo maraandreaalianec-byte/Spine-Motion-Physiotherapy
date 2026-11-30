@@ -6,6 +6,7 @@ import { canView } from '../services/permissions';
 import { billingTotals } from '../services/billForm';
 import { paymentPeso } from '../services/paymentForm';
 import { groupAmounts, incomeRows } from '../services/financialReport';
+import { formatDateOnly } from '../services/dateTimeFormatting';
 export default function Reports({ user }) {
     const { data, error, loading } = useData(['/records/income', '/records/expenses', '/records/bills', '/records/categories']);
     const [start, setStart] = useState(today().slice(0, 7) + '-01'), [end, setEnd] = useState(today()), [type, setType] = useState('net');
@@ -51,14 +52,16 @@ export default function Reports({ user }) {
                 <button
                     className="btn"
                     disabled={loading || !!error || invalidRange}
-                    onClick={() => downloadWorkbook([['Spine & Motion Physiotherapy'], ['Reporting period', start + ' to ' + end], ['Description', 'Amount (PHP)'], ...rows], `spine-${type}-${start}-${end}.xlsx`)}
+                    onClick={() => downloadWorkbook([['Spine & Motion Physiotherapy'],
+                        ['Reporting period', formatDateOnly(start) + ' to ' + formatDateOnly(end)],
+                        ['Description', 'Amount (PHP)'], ...rows], `spine-${type}-${start}-${end}.xlsx`)}
                 >Export Excel</button>
             </div>
             {error && <p className="error">{error}</p>}
             {loading ? <p>Loading…</p> : error ? null : invalidRange ? <p className="error">Enter a valid date range.</p> : <>
                 <div className="report-caption">
                     <h2>Spine &amp; Motion Physiotherapy</h2>
-                    <p>{start} to {end}</p>
+                    <p>{formatDateOnly(start)} to {formatDateOnly(end)}</p>
                 </div>
                 <div className="stats">
                     <Stat label="Income" value={money(sum(income))}/>

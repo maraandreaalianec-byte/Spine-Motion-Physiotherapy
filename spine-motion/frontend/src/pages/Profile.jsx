@@ -4,7 +4,7 @@ import { Heading, useData, Display } from '../components/Common';
 import { ExerciseField, exerciseDetailFields } from '../components/ExerciseDetails';
 import modules from '../services/modules.json';
 import { canView } from '../services/permissions';
-import { formatDateOfBirth } from '../services/dateFormatting';
+import { formatConsentDate, formatDateOfBirth } from '../services/dateFormatting';
 import { TreatmentHistory } from './TreatmentNotes';
 export default function Profile({ user }) {
     const { id } = useParams();
@@ -34,6 +34,8 @@ export default function Profile({ user }) {
                 <span style={{ maxWidth: '65%', whiteSpace: 'pre-wrap' }}>
                     {tab === 'patients' && f.key === 'birth_date'
                         ? formatDateOfBirth(r[f.key])
+                        : tab === 'patients' && f.key === 'consent_date'
+                            ? formatConsentDate(r[f.key])
                         : tab === 'programs' && ['assigned_date', 'video_url'].includes(f.key)
                             ? <ExerciseField module={tab} field={f} record={r}/>
                             : <Display value={r[f.key]} field={f} record={tab === 'programs' ? r : undefined}/>}

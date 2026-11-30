@@ -4,6 +4,7 @@ import PatientPicker, { patientLoadError } from './PatientPicker';
 import SearchablePicker from './SearchablePicker';
 import { api } from '../services/api';
 import { appointmentDateValue, formatAppointmentTime } from '../services/appointmentDisplay';
+import { formatLocalDateTime } from '../services/dateTimeFormatting';
 import { canFinalizeNote, noteDate, noteTimestamp, searchNotePrograms } from '../services/treatmentNotes';
 
 export const notesPath = '/records/notes';
@@ -154,11 +155,11 @@ function NoteEditor({ note, preset, patients, user, busy, save, cancel }) {
                     <option value="">{waiting ? 'Loading appointments…' : choices && !appointments.length
                         ? 'No eligible appointments' : 'Select an appointment'}</option>
                     {locked && !appointment && <option value={form.appointment_id}>
-                        #{form.appointment_id} · {noteDate(savedAppointment?.visit_date)} · {formatAppointmentTime(savedAppointment?.visit_time)}
+                        #{form.appointment_id} · {formatLocalDateTime(savedAppointment?.visit_date, savedAppointment?.visit_time)}
                         {choices ? ' · No longer eligible' : ''}
                     </option>}
                     {appointments.map(row => <option key={row.id} value={row.id}>
-                        #{row.id} · {noteDate(row.visit_date)} · {formatAppointmentTime(row.visit_time)} · {row.service_name} · {row.status}
+                        #{row.id} · {formatLocalDateTime(row.visit_date, row.visit_time)} · {row.service_name} · {row.status}
                     </option>)}
                 </select>
             </label>

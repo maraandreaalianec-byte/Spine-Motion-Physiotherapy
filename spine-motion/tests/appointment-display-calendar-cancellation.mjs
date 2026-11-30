@@ -9,8 +9,8 @@ import {
 } from '../frontend/src/services/appointmentDisplay.js';
 import { calendarMonthCells, shiftCalendarMonth } from '../frontend/src/services/calendarDates.js';
 
-assert.equal(formatAppointmentDate('2026-11-30'), '11/30/2026');
-assert.equal(formatAppointmentDate('2026-11-30T00:00:00Z'), '11/30/2026');
+assert.equal(formatAppointmentDate('2026-11-30'), 'Nov 30, 2026');
+assert.equal(formatAppointmentDate('2026-11-30T00:00:00Z'), 'Nov 30, 2026');
 assert.equal(formatAppointmentDate('2026-02-29'), '—');
 assert.equal(formatAppointmentDate(null), '—');
 assert.equal(formatAppointmentTime('18:30:00'), '6:30 PM');
@@ -22,7 +22,7 @@ assert.equal(appointmentDateValue('2026-02-29T00:00:00Z'), '');
 assert.equal(appointmentTimeValue('17:30:00.000'), '17:30');
 assert.equal(appointmentTimeValue('17:30:12.5000'), '17:30:12.5');
 assert.equal(formatAppointmentTime('17:30:12.5000'), '5:30 PM');
-assert.equal(formatAppointmentInstant('2026-11-29T22:30:00Z'), '11/30/2026, 6:30 AM');
+assert.equal(formatAppointmentInstant('2026-11-29T22:30:00Z'), 'Nov 30, 2026 - 6:30 AM');
 
 const fiveWeekMonth = calendarMonthCells('2026-02-01');
 assert.equal(fiveWeekMonth.length, 35);

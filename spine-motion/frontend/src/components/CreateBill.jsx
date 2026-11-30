@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, today } from '../services/api';
 import { formatAppointmentTime } from '../services/appointmentDisplay';
+import { formatLocalDateTime } from '../services/dateTimeFormatting';
 import { billDiscount, billErrors, discountTypes, filterBillAppointments } from '../services/billForm';
 import { formatPaymentDate, paymentCents, paymentDecimal, paymentPeso } from '../services/paymentForm';
 import { Modal, useData } from './Common';
@@ -32,7 +33,7 @@ export default function CreateBill({ close, onSaved }) {
     const discount = billDiscount(draft.discount);
     const hasDiscount = discount > 0n;
     const net = rate !== null && discount !== null && !errors.discount ? rate - discount : null;
-    const dateAndTime = row => formatPaymentDate(row.visit_date) + ' \u00b7 ' + formatAppointmentTime(row.visit_time);
+    const dateAndTime = row => formatLocalDateTime(row.visit_date, row.visit_time);
     const options = (data[choicesPath] || []).map(row => ({
         id: row.id, name: row.patient_name,
         detail: '#' + row.id + ' \u00b7 ' + dateAndTime(row) + ' \u00b7 ' + row.service_name,

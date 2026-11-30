@@ -3,6 +3,27 @@ import { Heading, useData } from '../components/Common';
 import { api, today } from '../services/api';
 import modules from '../services/modules.json';
 import { previewRecordImport } from '../services/recordImport';
+import { formatDateTime, formatDateTimeField, formatTimestampDate } from '../services/dateTimeFormatting';
+
+function formatAuditSnapshot(value) {
+    if (!value) return '—';
+    try {
+        const format = item => {
+            if (Array.isArray(item)) return item.map(format);
+            if (!item || typeof item !== 'object') return item;
+            return Object.fromEntries(Object.entries(item).map(([key, child]) => {
+                if (typeof child !== 'string') return [key, format(child)];
+                if (key === 'consent_date') return [key, formatTimestampDate(child)];
+                const formatted = formatDateTimeField(child, { key });
+                return [key, formatted ?? child];
+            }));
+        };
+        return JSON.stringify(format(JSON.parse(value)), null, 2);
+    } catch {
+        return value;
+    }
+}
+
 export function Audit() {
     const { data, error, loading } = useData(['/audit']);
     const [q, setQ] = useState('');
@@ -19,8 +40,8 @@ export function Audit() {
             </div>
             {error && <p className="error">{error}</p>}
             {loading ? <p>Loading…</p> : rows.map(r => <details key={r.id} style={{ padding: '12px 0', borderBottom: '1px solid var(--border)' }}>
-                <summary>{r.created_at} · {r.actor} · {r.action} · {r.record_type} #{r.record_id || ''}</summary>
-                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Before: {r.old_value || '—'}{'\n'}After: {r.new_value || '—'}</pre>
+                <summary>{formatDateTime(r.created_at)} · {r.actor} · {r.action} · {r.record_type} #{r.record_id || ''}</summary>
+                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Before: {formatAuditSnapshot(r.old_value)}{'\n'}After: {formatAuditSnapshot(r.new_value)}</pre>
             </details>)}
         </section>
     </>;
@@ -122,7 +143,10 @@ export function Imports() {
                         <tr>{Object.keys(rows[0].values).map(k => <th key={k}>{k}</th>)}</tr>
                     </thead>
                     <tbody>
-                        {rows.slice(0, 20).map(row => <tr key={row.line}>{Object.values(row.values).map((v, j) => <td key={j}>{v}</td>)}</tr>)}
+                        {rows.slice(0, 20).map(row => <tr key={row.line}>{Object.entries(row.values).map(([key, value]) => {
+                            const field = modules[type].fields.find(item => item.key === key);
+                            return <td key={key}>{field ? formatDateTimeField(value, field) ?? value : value}</td>;
+                        })}</tr>)}
                     </tbody>
                 </table>
             </div>}

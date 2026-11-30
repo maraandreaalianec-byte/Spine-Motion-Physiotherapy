@@ -521,6 +521,8 @@ export default function Records({ module, user, refreshAccess }) {
                                     ? formatAppointmentTime(r[f.key])
                                     : module === 'patients' && f.key === 'birth_date'
                                         ? formatDateOfBirth(r[f.key])
+                                        : module === 'patients' && f.key === 'consent_date'
+                                            ? formatConsentDate(r[f.key])
                                         : (module === 'programs' && f.key === 'assigned_date') || f.key === 'video_url'
                                             ? <ExerciseField module={module} field={f} record={r}/>
                                             : <Display field={f} value={r[f.key]} refs={refs} record={r}/>}
@@ -795,7 +797,7 @@ export default function Records({ module, user, refreshAccess }) {
                             {options.map(o => <option key={o.id} value={o.id}>
                                 {o.name || (f.key === 'appointment_id' && o.service_name
                                     ? `${formatAppointmentDate(o.visit_date)} · ${o.service_name} #${o.id}`
-                                    : `${o.visit_date ? formatAppointmentDate(o.visit_date) : o.bill_date || ''} #${o.id}${o.balance != null ? ' · ' + money(o.balance) + ' balance' : ''}`)}
+                                    : `${o.visit_date ? formatAppointmentDate(o.visit_date) : o.bill_date ? formatPaymentDate(o.bill_date) : ''} #${o.id}${o.balance != null ? ' · ' + money(o.balance) + ' balance' : ''}`)}
                             </option>)}
                         </select> : f.type === 'select' ? <select
                             id={f.key}

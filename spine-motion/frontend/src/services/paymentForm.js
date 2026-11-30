@@ -1,12 +1,10 @@
-import { formatDateOfBirth } from './dateFormatting.js';
+import { formatDateOnly } from './dateTimeFormatting.js';
 import { filterPatientReferences, normalizePatientSearch } from './patientSearch.js';
 
-const dateFormat = new Intl.DateTimeFormat('en-PH', { dateStyle: 'long', timeZone: 'UTC' });
 const wholePesos = new Intl.NumberFormat('en-PH');
 
 export function formatPaymentDate(value) {
-    if (formatDateOfBirth(value) === '—' || String(value).trim().startsWith('0000-')) return '—';
-    return dateFormat.format(new Date(String(value).trim().slice(0, 10) + 'T00:00:00Z'));
+    return formatDateOnly(value);
 }
 
 export function paymentCents(value) {

@@ -12,8 +12,8 @@ for (const status of ['Pending', 'No-show', 'Declined', 'Cancelled']) {
 assert.equal(canFinalizeNote(visit, Date.parse('2026-11-29T06:30:00Z')), false);
 assert.equal(canFinalizeNote(visit, Date.parse('2026-11-29T06:31:00Z')), true);
 assert.equal(canFinalizeNote({ ...visit, status: 'Scheduled' }, Date.parse('2026-12-01T00:00:00Z')), false);
-assert.equal(noteDate(visit.visit_date), 'November 29, 2026');
-assert.match(noteTimestamp('2026-11-29T18:30:00Z'), /November 30, 2026.*2:30 AM/);
+assert.equal(noteDate(visit.visit_date), 'Nov 29, 2026');
+assert.equal(noteTimestamp('2026-11-29T18:30:00Z'), 'Nov 30, 2026 - 2:30 AM');
 const notes = [
     { patient_name: 'Sample Juan', appointment_id: 12, appointment_service: 'Physical Therapy',
         diagnosis: 'Fixture one', session_date: '2026-11-29' },

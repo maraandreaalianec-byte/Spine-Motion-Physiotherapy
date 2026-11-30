@@ -5,6 +5,7 @@ import MeetingLink from '../components/MeetingLink';
 import { PatientTreatmentSummaries } from './TreatmentNotes';
 import { money, today } from '../services/api';
 import { appointmentDateValue, formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
+import { formatDateOnly, formatLocalDateTime } from '../services/dateTimeFormatting';
 import { canView, canWrite, canViewReports } from '../services/permissions';
 
 // Owner and Staff share this layout. Only authorized cards and actions are displayed.
@@ -43,7 +44,7 @@ export default function Dashboard({ user }) {
 
     return <>
         <Heading title={patient ? `Welcome, ${user.name}` : 'Clinic Dashboard'}
-            description={date + ' · ' + (patient ? 'Your care at a glance' : 'Manage your clinic with clarity.')}>
+            description={formatDateOnly(date) + ' · ' + (patient ? 'Your care at a glance' : 'Manage your clinic with clarity.')}>
             {allowed('appointments') && <Link className="btn" to="/appointments">
                 {patient ? 'Book a visit' : canWrite(user, 'appointments') ? 'Manage appointments' : 'View appointments'}
             </Link>}
@@ -126,7 +127,7 @@ export default function Dashboard({ user }) {
             {patient && <section className="card">
                 <h2>Appointment requests and history</h2>
                 {appointments.length ? appointments.slice(0, 8).map(visit => <div className="listrow" key={visit.id}>
-                    <span>{formatAppointmentDate(visit.visit_date)} · {formatAppointmentTime(visit.visit_time)}</span>
+                    <span>{formatLocalDateTime(visit.visit_date, visit.visit_time)}</span>
                     <div className="actions">
                         <Status value={visit.status}/>
                         <button type="button" className="btn outline" onClick={() => {

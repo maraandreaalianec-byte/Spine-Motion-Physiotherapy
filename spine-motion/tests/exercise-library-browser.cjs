@@ -220,7 +220,7 @@ async function verify() {
 
         await first.page.goto('/programs');
         await row(first.page, '#' + firstAssignments[0].id).getByRole('button', { name: 'View', exact: true }).click();
-        for (const text of ['November 29, 2026', 'Reusable QA description', 'QA library purpose',
+        for (const text of ['Nov 29, 2026', 'Reusable QA description', 'QA library purpose',
             'Private QA patient instruction', '20 seconds per side']) await modal(first.page).getByText(text, { exact: true }).waitFor();
         const watch = modal(first.page).getByRole('link', { name: 'Watch Exercise Video' });
         assert.equal(await watch.getAttribute('href'), prescribedVideo);

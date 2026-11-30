@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { formatPaymentDate, paymentBillLabel, paymentMethodLabel } from '../services/paymentForm';
+import { paymentBillLabel, paymentMethodLabel } from '../services/paymentForm';
 import { api, money } from '../services/api';
 import { formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
+import { formatDateTimeField } from '../services/dateTimeFormatting';
 export function useData(paths, sync) {
     const [data, setData] = useState({}), [error, setError] = useState(''), [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
     const [syncError, setSyncError] = useState('');
@@ -114,9 +115,8 @@ export function Display({ value, field, refs = {}, record }) {
         return record.custom_exercise_name;
     if (value == null || value === '')
         return '—';
-    if (field.key === 'visit_date') return formatAppointmentDate(value);
-    if (field.key === 'visit_time') return formatAppointmentTime(value);
-    if (['bill_date', 'due_date', 'payment_date'].includes(field.key)) return formatPaymentDate(value);
+    const dateTimeValue = formatDateTimeField(value, field);
+    if (dateTimeValue !== null) return dateTimeValue;
     if (field.key === 'method') return paymentMethodLabel(value);
     if (field.key === 'bill_id' && record?.bill_id != null) return paymentBillLabel(record);
     if (field.type === 'ref') {
