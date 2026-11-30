@@ -3,12 +3,12 @@ const PROFILE_PICTURE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp']);
 const MAX_PROFILE_PICTURE_BYTES = 5 * 1024 * 1024;
 
 export function getUserInitials(name) {
-    return String(name || 'SM')
+    return String(name ?? '')
         .trim()
         .split(/\s+/)
         .slice(0, 2)
-        .map(part => part[0]?.toUpperCase() || '')
-        .join('') || 'SM';
+        .map(part => Array.from(part)[0]?.toUpperCase() || '')
+        .join('') || '?';
 }
 
 export function formatAccountRole(role) {

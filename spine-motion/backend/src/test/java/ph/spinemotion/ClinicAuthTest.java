@@ -27,7 +27,7 @@ class ClinicAuthTest {
     private static final String USER_LOOKUP = "SELECT * FROM users WHERE lower(username)=lower(?)";
     private static final String ACTOR_LOOKUP =
         "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
-    private static final String PATIENT_LOOKUP = "SELECT * FROM \"patients\" WHERE id=?";
+    private static final String PATIENT_LOOKUP = "SELECT p.*, patient_user.id AS profile_user_id";
     private static final String PASSWORD_LOOKUP = "SELECT password_hash FROM users WHERE id=? FOR UPDATE";
     private static final String PROFILE_PICTURE_LOOKUP =
         "SELECT content_type,content FROM user_profile_pictures WHERE user_id=?";
@@ -125,7 +125,8 @@ class ClinicAuthTest {
         var rows = api.records("patients", request);
 
         assertEquals(12L, rows.get(0).get("id"));
-        assertEquals(PATIENT_LOOKUP, database.lastQuery);
+        assertTrue(database.lastQuery.endsWith(" WHERE p.id=?"));
+        assertTrue(database.lastQuery.contains("patient_user.patient_id=p.id"));
         assertEquals(12L, database.lastArguments[0]);
     }
 
@@ -278,7 +279,7 @@ class ClinicAuthTest {
                 return List.of(Map.of("updated_at", profilePictureRows.get(0).get("updated_at")));
             }
             if ("SELECT module, access_level FROM staff_permissions".equals(sql)) return List.of();
-            if (PATIENT_LOOKUP.equals(sql)) {
+            if (sql.startsWith(PATIENT_LOOKUP)) {
                 lastQuery = sql;
                 lastArguments = Objects.requireNonNull(args);
                 return patientRows;

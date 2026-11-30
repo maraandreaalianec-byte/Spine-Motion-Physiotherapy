@@ -419,9 +419,45 @@ public class ClinicApi {
 
     @GetMapping("/profile-picture")
     public ResponseEntity<byte[]> profilePicture(HttpServletRequest request) {
-        var account = actor(request);
+        return readProfilePicture(id(actor(request).get("id")));
+    }
+
+    @GetMapping("/profile-pictures/{userId}")
+    public ResponseEntity<byte[]> sharedProfilePicture(@PathVariable long userId, HttpServletRequest request) {
+        var viewer = actor(request);
+        if (id(viewer.get("id")) != userId && !owner(viewer) && !canSeeProfilePicture(viewer, userId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Profile picture not found");
+        }
+        return readProfilePicture(userId);
+    }
+
+    private boolean canSeeProfilePicture(Map<String, Object> viewer, long userId) {
+        boolean patientViewer = patient(viewer);
+        if (!patientViewer) {
+            if (!"STAFF".equals(role(viewer))) return false;
+            var permissions = (Map<?, ?>) viewer.get("permissions");
+            if (Set.of("view", "edit").contains(Objects.toString(permissions.get("patients"), "none"))
+                && !db.queryForList("""
+                    SELECT 1 FROM users u JOIN patients p ON p.id=u.patient_id
+                    WHERE u.id=? AND u.role='PATIENT' AND p.archived_at IS NULL
+                    """, userId).isEmpty()) return true;
+            if (!Set.of("view", "edit").contains(Objects.toString(permissions.get("messages"), "none"))) return false;
+        }
+        String sql = """
+            SELECT 1 FROM messages m JOIN patients p ON p.id=m.patient_id
+            JOIN users sender_user ON sender_user.id=m.sender_id
+            WHERE m.sender_id=? AND p.archived_at IS NULL AND
+            """ + MESSAGE_VISIBLE;
+        if (patientViewer) {
+            return !db.queryForList(sql + " AND p.id=? AND sender_user.role IN ('OWNER','STAFF') LIMIT 1",
+                userId, viewer.get("id"), viewer.get("patient_id")).isEmpty();
+        }
+        return !db.queryForList(sql + " LIMIT 1", userId, viewer.get("id")).isEmpty();
+    }
+
+    private ResponseEntity<byte[]> readProfilePicture(long userId) {
         var pictures = db.queryForList(
-            "SELECT content_type,content FROM user_profile_pictures WHERE user_id=?", account.get("id"));
+            "SELECT content_type,content FROM user_profile_pictures WHERE user_id=?", userId);
         if (pictures.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Profile picture not found");
         }
@@ -601,11 +637,18 @@ public class ClinicApi {
     @NonNull
     private String select(String t) {
         return switch (t) {
-        case "users" -> "SELECT id,username,name,role,patient_id,active,clinical_notes_access,created_at FROM users";
+        case "users" -> """
+            SELECT u.id,u.username,u.name,u.role,u.patient_id,u.active,u.clinical_notes_access,u.created_at,
+                   picture.updated_at AS profile_picture_updated_at
+            FROM users u LEFT JOIN user_profile_pictures picture ON picture.user_id=u.id
+            """;
+        case "patients" -> "SELECT p.*, patient_user.id AS profile_user_id, picture.updated_at AS profile_picture_updated_at FROM patients p\n"
+            + PATIENT_PROFILE_JOINS;
         case "appointments" -> """
             SELECT a.id,a.patient_id,a.service_id,to_char(a.visit_date,'YYYY-MM-DD') AS visit_date,
                    CAST(a.visit_time AS text) AS visit_time,a.status,a.visit_type,a.meeting_link,
-                   a.reason,a.created_at,s.name AS service_name
+                   a.reason,a.created_at,COALESCE(a.service_name_snapshot,s.name) AS service_name,
+                   COALESCE(a.service_rate,s.rate) AS service_rate
             FROM appointments a JOIN services s ON s.id=a.service_id
             """;
         case "expenses" -> "SELECT e.*, EXISTS(SELECT 1 FROM expense_receipts r WHERE r.expense_id=e.id) AS has_receipt FROM expenses e";
@@ -620,7 +663,7 @@ public class ClinicApi {
             """;
         case "bills" -> """
             SELECT b.*, person.name AS patient_name, ledger.paid,
-                   COALESCE(b.service_name_snapshot, service.name) AS service_name,
+                   COALESCE(b.service_name_snapshot, visit.service_name_snapshot, service.name) AS service_name,
                    COALESCE(b.service_rate, b.amount + COALESCE(b.discount, 0)) AS service_subtotal,
                    to_char(visit.visit_date,'YYYY-MM-DD') AS visit_date,
                    CAST(visit.visit_time AS text) AS visit_time,
@@ -639,7 +682,8 @@ public class ClinicApi {
             """;
         case "payments" -> """
             SELECT pay.id,pay.bill_id,pay.amount,pay.payment_date,pay.method,pay.reference_no,pay.created_at,
-                   b.patient_id,person.name AS patient_name
+                   b.patient_id,COALESCE(pay.receipt_patient_name,person.name) AS patient_name,
+                   pay.receipt_service_name AS service_name
             FROM payments pay JOIN bills b ON b.id=pay.bill_id
             LEFT JOIN patients person ON person.id=b.patient_id
             """;
@@ -651,16 +695,23 @@ public class ClinicApi {
         NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.user_id=? AND h.message_id=m.id)
         """;
 
+    private static final String PATIENT_PROFILE_JOINS = """
+        LEFT JOIN users patient_user ON patient_user.patient_id=p.id AND patient_user.role='PATIENT'
+        LEFT JOIN user_profile_pictures picture ON picture.user_id=patient_user.id
+        """;
+
     private List<Map<String, Object>> visibleMessages(Map<String, Object> actor, @Nullable Long patientId, boolean ascending) {
         String sql = """
             SELECT m.id,m.patient_id,
                    CASE WHEN m.deleted_at IS NULL THEN m.message ELSE 'This message was deleted.' END AS message,
-                   m.sender,COALESCE(sender_user.name,m.sender) AS sender_name,sender_user.role AS sender_role,
+                   m.sender,m.sender_id,COALESCE(sender_user.name,m.sender) AS sender_name,sender_user.role AS sender_role,
+                   sender_picture.updated_at AS sender_profile_picture_updated_at,
                    m.created_at AT TIME ZONE 'UTC' AS created_at,
                    m.delivered_at,m.seen_at,m.sender_side,m.revision,m.edited_at,m.deleted_at,
                    COALESCE(m.sender_id=?,false) AS owned
             FROM messages m JOIN patients p ON p.id=m.patient_id
             LEFT JOIN users sender_user ON sender_user.id=m.sender_id
+            LEFT JOIN user_profile_pictures sender_picture ON sender_picture.user_id=sender_user.id
             WHERE p.archived_at IS NULL AND """ + " " + MESSAGE_VISIBLE;
         var arguments = new ArrayList<Object>(List.of(actor.get("id"), actor.get("id")));
         if (patientId != null) {
@@ -672,10 +723,37 @@ public class ClinicApi {
 
     private Map<String, Object> financeDates(Map<String, Object> row) {
         var result = new LinkedHashMap<>(row);
-        for (String field : List.of("payment_date", "bill_date", "due_date")) {
+        for (String field : List.of("payment_date", "bill_date", "due_date", "transaction_date")) {
             if (result.get(field) instanceof java.sql.Date date) result.put(field, date.toLocalDate().toString());
         }
         return result;
+    }
+
+    private boolean staffCanRead(Map<String, Object> actor, String module) {
+        return "STAFF".equals(role(actor)) && Set.of("view", "edit").contains(
+            Objects.toString(((Map<?, ?>) actor.get("permissions")).get(module), "none"));
+    }
+
+    private String incomeQuery(Map<String, Object> actor) {
+        boolean details = owner(actor) || (staffCanRead(actor, "payments") && staffCanRead(actor, "bills"));
+        String paymentDetails = details ? """
+            , pay.bill_id,b.patient_id,COALESCE(pay.receipt_patient_name,person.name) AS patient_name,
+              pay.reference_no
+            """ : "";
+        String service = (details || staffCanRead(actor, "services"))
+            ? ", COALESCE(pay.receipt_service_name,b.service_name_snapshot,a.service_name_snapshot,s.name) AS service_name\n" : "";
+        return """
+            SELECT i.id,i.description,COALESCE(pay.amount,i.amount) AS amount,
+                   COALESCE(pay.payment_date,i.transaction_date) AS transaction_date,
+                   CASE WHEN i.payment_id IS NULL THEN i.source ELSE 'Patient payment' END AS source,
+                   i.payment_id,i.created_at,pay.method AS payment_method
+            """ + paymentDetails + service + """
+            FROM income i LEFT JOIN payments pay ON pay.id=i.payment_id
+            LEFT JOIN bills b ON b.id=pay.bill_id
+            LEFT JOIN patients person ON person.id=b.patient_id
+            LEFT JOIN appointments a ON a.id=b.appointment_id
+            LEFT JOIN services s ON s.id=COALESCE(b.service_id,a.service_id)
+            """;
     }
 
     private List<Map<String, Object>> list(String t, Map<String, Object> a) {
@@ -692,32 +770,70 @@ public class ClinicApi {
                     return result;
                 }).toList();
         }
-        if (t.equals("income") && (owner(a) || Set.of("view", "edit").contains(
-                Objects.toString(((Map<?, ?>) a.get("permissions")).get("services"), "none")))) {
-            return db.queryForList("""
-                SELECT i.*, COALESCE(b.service_name_snapshot, s.name) AS service_name FROM income i
-                LEFT JOIN payments p ON p.id=i.payment_id
-                LEFT JOIN bills b ON b.id=p.bill_id
-                LEFT JOIN appointments a ON a.id=b.appointment_id
-                LEFT JOIN services s ON s.id=a.service_id
-                ORDER BY i.id DESC
-                """);
+        if (t.equals("income")) {
+            return db.queryForList(incomeQuery(a) + " ORDER BY i.id DESC").stream().map(this::financeDates).toList();
         }
         String q = select(t);
         if (patient(a)) {
             Object pid = a.get("patient_id");
             return switch (t) {
-            case "patients" -> db.queryForList(q + " WHERE id=?", pid);
+            case "patients" -> db.queryForList(q + " WHERE p.id=?", pid);
             case "appointments" -> db.queryForList(q + " WHERE a.patient_id=? ORDER BY a.id DESC", pid);
             case "programs" -> programRows(db.queryForList(q + " WHERE p.patient_id=? ORDER BY p.id DESC", pid));
             case "exercises" -> db.queryForList(q + " WHERE id IN(SELECT exercise_id FROM programs WHERE patient_id=? AND exercise_id IS NOT NULL)", pid);
-            case "services" -> db.queryForList(q);
+            case "services" -> db.queryForList("SELECT id,name,rate FROM services WHERE active AND rate BETWEEN 0 AND 999999999999.99 ORDER BY lower(name),id");
             default -> throw denied();
             };
         }
-        if (t.equals("patients")) return db.queryForList(q + " WHERE archived_at IS NULL ORDER BY id DESC");
+        if (t.equals("patients")) return db.queryForList(q + " WHERE p.archived_at IS NULL ORDER BY p.id DESC");
+        if (t.equals("users")) return db.queryForList(q + " ORDER BY u.id DESC");
         if (t.equals("programs")) return programRows(db.queryForList(q + " ORDER BY p.id DESC"));
         return db.queryForList(q + (t.equals("appointments") ? " ORDER BY a.id DESC" : " ORDER BY id DESC"));
+    }
+
+    @GetMapping("/records/income/{incomeId}")
+    public Map<String, Object> incomeDetails(@PathVariable long incomeId, HttpServletRequest request) {
+        var a = actor(request);
+        access("income", a, false);
+        var income = financeDates(row(incomeQuery(a) + " WHERE i.id=?", incomeId));
+        log(a, "READ", "income", incomeId, null, null);
+        return income;
+    }
+
+    @GetMapping("/records/payments/{paymentId}/receipt")
+    public Map<String, Object> paymentReceipt(@PathVariable long paymentId, HttpServletRequest request) {
+        var a = actor(request);
+        access("payments", a, false);
+        access("bills", a, false);
+        var payment = financeDates(patient(a)
+            ? row(select("payments") + " WHERE pay.id=? AND b.patient_id=?", paymentId, a.get("patient_id"))
+            : row(select("payments") + " WHERE pay.id=?", paymentId));
+        var bill = financeDates(row(select("bills") + " WHERE b.id=?", payment.get("bill_id")));
+        if (payment.get("service_name") == null) payment.put("service_name", bill.get("service_name"));
+        payment.put("receipt_number", paymentId);
+        if (patient(a)) {
+            bill.remove("discount_source");
+        } else {
+            var creation = db.queryForList("""
+                SELECT actor FROM audit_log WHERE record_type='payments' AND action='CREATE' AND record_id=?
+                ORDER BY id LIMIT 1
+                """, paymentId);
+            if (!creation.isEmpty()) payment.put("recorded_by", creation.get(0).get("actor"));
+        }
+        log(a, "READ_RECEIPT", "payments", paymentId, null, null);
+        return Map.of("payment", payment, "bill", bill);
+    }
+
+    @GetMapping("/records/bills/{billId}/payments")
+    public List<Map<String, Object>> billPayments(@PathVariable long billId, HttpServletRequest request) {
+        var a = actor(request);
+        access("bills", a, false);
+        access("payments", a, false);
+        var sql = select("payments") + " WHERE pay.bill_id=?";
+        var payments = patient(a)
+            ? db.queryForList(sql + " AND b.patient_id=? ORDER BY pay.id DESC", billId, a.get("patient_id"))
+            : db.queryForList(sql + " ORDER BY pay.id DESC", billId);
+        return payments.stream().map(this::financeDates).toList();
     }
 
     @GetMapping("/records/{t}")
@@ -997,8 +1113,9 @@ public class ClinicApi {
         else access("patients", a, false);
         String sql = """
             SELECT p.id,p.name,latest.id AS last_message_id,latest.preview,latest.sent_at,
-                   unread.unread_count
+                   unread.unread_count,patient_user.id AS profile_user_id, picture.updated_at AS profile_picture_updated_at
             FROM patients p
+            """ + PATIENT_PROFILE_JOINS + """
             LEFT JOIN LATERAL (
                 SELECT m.id,CASE WHEN m.deleted_at IS NULL THEN LEFT(m.message,120)
                                  ELSE 'This message was deleted.' END AS preview,
@@ -1193,6 +1310,13 @@ public class ClinicApi {
             }
             if (!(v instanceof String || v instanceof Number || v instanceof Boolean)) throw bad("Invalid " + f.get("label"));
             if (type.equals("ref")) v = id(v);
+            if ((t.equals("services") && k.equals("rate")) || (t.equals("income") && k.equals("amount"))) {
+                v = v instanceof Number ? dec(v).toPlainString() : v.toString().strip();
+                if (!v.toString().matches("[0-9]{1,12}(\\.[0-9]{1,2})?")) {
+                    throw bad(t.equals("services") ? "Enter a nonnegative rate with up to two decimal places."
+                        : "Enter an amount greater than zero with up to two decimal places.");
+                }
+            }
             if (type.equals("number")) {
                 v = dec(v);
                 if (((BigDecimal)v).signum() < 0) throw bad("Amounts and quantities cannot be negative");
@@ -1222,7 +1346,7 @@ public class ClinicApi {
                 validatePassword(v.toString());
                 out.put("password_hash", enc.encode(v.toString()));
             } else if (Set.of("text", "textarea", "email", "select").contains(type)) {
-                String value = v.toString().trim();
+                String value = t.equals("services") ? v.toString().strip() : v.toString().trim();
                 if (!type.equals("textarea") && value.length() > 255) throw bad(f.get("label") + " is too long");
                 out.put(k, value);
             } else out.put(k, v);
@@ -1423,15 +1547,22 @@ public class ClinicApi {
         return Objects.requireNonNull(db.queryForObject(sql, Integer.class, arguments));
     }
 
-    private void validateAppointmentService(Object serviceId) {
-        var matches = db.queryForList("SELECT id,name FROM services WHERE id=?", serviceId);
-        if (matches.isEmpty()) throw bad("Choose a service configured in Services and rates");
-        String name = String.valueOf(matches.get(0).get("name")).trim();
+    private void snapshotAppointmentService(Map<String, Object> values, Map<String, Object> submitted) {
+        var matches = db.queryForList("SELECT id,name,rate FROM services WHERE id=? AND active AND rate BETWEEN 0 AND 999999999999.99 FOR SHARE", values.get("service_id"));
+        if (matches.isEmpty()) throw bad("Choose an active service configured in Services and rates.");
+        var service = matches.get(0);
+        String name = String.valueOf(service.get("name")).trim();
         int duplicateCount = counted("SELECT COUNT(*) FROM services WHERE LOWER(BTRIM(name))=LOWER(BTRIM(?))", name);
         if (duplicateCount > 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Duplicate service records exist in Services and rates");
         }
+        BigDecimal rate = dec(service.get("rate"));
+        if (submitted.get("expected_service_rate") != null && rate.compareTo(dec(submitted.get("expected_service_rate"))) != 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The service rate changed. Review the current rate before saving the appointment.");
+        }
+        values.put("service_name_snapshot", name);
+        values.put("service_rate", rate);
     }
 
     private void requireActivePatient(Object patientId) {
@@ -1443,6 +1574,10 @@ public class ClinicApi {
 
     private void ensureUniqueServiceName(Map<String, Object> values, Long ignoreId) {
         if (!values.containsKey("name") || values.get("name") == null) return;
+        String name = values.get("name").toString();
+        if (name.codePoints().noneMatch(Character::isLetterOrDigit) || name.codePoints().anyMatch(Character::isISOControl)) {
+            throw bad("Enter a valid service name.");
+        }
         db.queryForList("SELECT pg_advisory_xact_lock(hashtext('spine_motion.services'), hashtext(LOWER(BTRIM(?))))",
             values.get("name"));
         int count = counted(
@@ -1541,10 +1676,11 @@ public class ClinicApi {
     }
 
     private static final String BILL_APPOINTMENTS = """
-        SELECT a.id,a.patient_id,p.name AS patient_name,a.service_id,s.name AS service_name,s.rate AS service_rate,
+        SELECT a.id,a.patient_id,p.name AS patient_name,a.service_id,
+               COALESCE(a.service_name_snapshot,s.name) AS service_name,COALESCE(a.service_rate,s.rate) AS service_rate,
                to_char(a.visit_date,'YYYY-MM-DD') AS visit_date,CAST(a.visit_time AS text) AS visit_time
         FROM appointments a JOIN patients p ON p.id=a.patient_id JOIN services s ON s.id=a.service_id
-        WHERE a.status='Completed' AND s.rate>=0
+        WHERE a.status='Completed' AND COALESCE(a.service_rate,s.rate) BETWEEN 0 AND 999999999999.99
           AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.appointment_id=a.id)
         """;
 
@@ -1625,7 +1761,11 @@ public class ClinicApi {
             }
         }
 
-        var visits = db.queryForList("SELECT patient_id,service_id,status FROM appointments WHERE id=? FOR UPDATE", appointmentId);
+        var visits = db.queryForList("""
+            SELECT a.patient_id,a.service_id,a.status,COALESCE(a.service_name_snapshot,s.name) AS service_name,
+                   COALESCE(a.service_rate,s.rate) AS service_rate
+            FROM appointments a JOIN services s ON s.id=a.service_id WHERE a.id=? FOR UPDATE OF a
+            """, appointmentId);
         if (visits.isEmpty() || !"Completed".equals(visits.get(0).get("status"))) throw unavailableBillAppointment();
         if (counted("SELECT COUNT(*) FROM bills WHERE appointment_id=?", appointmentId) != 0) {
             throw new FinanceValidation(HttpStatus.CONFLICT, "appointment_id", "This appointment already has a bill.");
@@ -1637,11 +1777,8 @@ public class ClinicApi {
             && id(body.get("patient_id")) != id(patientId)) {
             throw new FinanceValidation(HttpStatus.BAD_REQUEST, "appointment_id", "This appointment belongs to a different patient.");
         }
-        // Hold the current service row while issuing the bill so rate edits cannot race the snapshot.
-        var services = db.queryForList("SELECT name,rate FROM services WHERE id=? AND rate>=0 FOR SHARE", serviceId);
-        if (services.isEmpty()) throw unavailableBillAppointment();
-        var service = services.get(0);
-        var rate = dec(service.get("rate"));
+        var rate = dec(visit.get("service_rate"));
+        if (rate.signum() < 0) throw unavailableBillAppointment();
         if ((body.get("expected_service_id") != null && id(body.get("expected_service_id")) != id(serviceId))
             || (body.get("expected_service_rate") != null && rate.compareTo(dec(body.get("expected_service_rate"))) != 0)) {
             throw new FinanceValidation(HttpStatus.CONFLICT, "service_rate",
@@ -1654,7 +1791,7 @@ public class ClinicApi {
         values.put("appointment_id", appointmentId);
         values.put("patient_id", patientId);
         values.put("service_id", serviceId);
-        values.put("service_name_snapshot", service.get("name"));
+        values.put("service_name_snapshot", visit.get("service_name"));
         values.put("service_rate", rate);
         values.put("bill_date", date);
         values.put("due_date", due);
@@ -1812,9 +1949,10 @@ public class ClinicApi {
         }
         if (REQUIRED_PAYMENT_REFERENCES.containsKey(method)) rejectDuplicatePaymentReference(method, reference);
         var inserted = db.queryForList("""
-            INSERT INTO payments(bill_id,amount,payment_date,method,reference_no,request_id)
-            VALUES (?,?,?,?,?,?) ON CONFLICT (request_id) DO NOTHING RETURNING id
-            """, billId, amount, date, method, reference.isEmpty() ? null : reference, requestId);
+            INSERT INTO payments(bill_id,amount,payment_date,method,reference_no,request_id,receipt_patient_name,receipt_service_name)
+            VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (request_id) DO NOTHING RETURNING id
+            """, billId, amount, date, method, reference.isEmpty() ? null : reference, requestId,
+            latest.get("patient_name"), latest.get("service_name"));
         if (inserted.isEmpty() && requestId != null) {
             long previous = savedPaymentRequest(requestId, billId, amount, date, method, reference).orElseThrow();
             return paymentResult(previous, billId, true);
@@ -1824,7 +1962,7 @@ public class ClinicApi {
         income.put("description", "Payment for bill " + billId);
         income.put("amount", amount);
         income.put("transaction_date", date);
-        income.put("source", method);
+        income.put("source", "Patient payment");
         income.put("payment_id", paymentId);
         long incomeId = insert("income", income);
         log(a, "CREATE", "income", incomeId, null, income);
@@ -1905,7 +2043,7 @@ public class ClinicApi {
                 && Objects.toString(v.get("reason"), "").isBlank()) throw bad("Enter the reason for changing the appointment");
             if ("In clinic".equals(v.get("visit_type"))) v.put("meeting_link", null);
             else validateMeetingLink(v.get("meeting_link"));
-            validateAppointmentService(v.get("service_id"));
+            snapshotAppointmentService(v, b);
             validateClinicAppointmentTime(v.get("visit_date"), v.get("visit_time"));
             if (patient(a) && LocalDate.parse(v.get("visit_date").toString()).isBefore(LocalDate.now(CLINIC_TIME_ZONE))) throw bad("Choose today or a later date");
             requireOnlineMeetingLink(v);
@@ -2045,14 +2183,20 @@ public class ClinicApi {
             } else if (v.containsKey("meeting_link") || v.containsKey("visit_type")) {
                 validateMeetingLink(merged.get("meeting_link"));
             }
-            if (v.containsKey("service_id") && !Objects.equals(id(v.get("service_id")), id(old.get("service_id")))) {
-                validateAppointmentService(v.get("service_id"));
+            boolean serviceChanged = v.containsKey("service_id") && id(v.get("service_id")) != id(old.get("service_id"));
+            boolean patientChanged = v.containsKey("patient_id") && id(v.get("patient_id")) != id(old.get("patient_id"));
+            if ((serviceChanged || patientChanged) && counted("SELECT COUNT(*) FROM bills WHERE appointment_id=?", rid) > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "An appointment with an issued bill must keep its service and patient.");
             }
+            if (serviceChanged) snapshotAppointmentService(v, b);
             boolean typeChanged = !Objects.equals(old.get("visit_type"), merged.get("visit_type"));
             if (statusChanged || typeChanged) requireOnlineMeetingLink(merged);
             if (rescheduled || statusChanged) checkAppointment(merged, rid);
         }
-        if (t.equals("services")) ensureUniqueServiceName(v, rid);
+        if (t.equals("services") && !v.isEmpty()) {
+            ensureUniqueServiceName(v, rid);
+            v.put("updated_at", OffsetDateTime.now(ZoneOffset.UTC));
+        }
         if (t.equals("users")) {
             if ("PATIENT".equals(merged.get("role")) && merged.get("patient_id") == null) throw bad("Link the patient account");
             if (!"PATIENT".equals(merged.get("role"))) v.put("patient_id", null);
@@ -2100,6 +2244,12 @@ public class ClinicApi {
         }
         if (!owner(a) || Set.of("users", "messages", "bills", "payments").contains(t)) throw denied();
         var old = row("SELECT * FROM \"" + t + "\" WHERE id=? FOR UPDATE", rid);
+        if (t.equals("services")) {
+            if (db.update("UPDATE services SET active=FALSE,updated_at=CURRENT_TIMESTAMP WHERE id=? AND active", rid) > 0) {
+                log(a, "DEACTIVATE", t, rid, safe(old), Map.of("active", false));
+            }
+            return Map.of("ok", true);
+        }
         if (t.equals("income") && old.get("payment_id") != null) throw bad("Payment-linked income cannot be deleted directly");
         if (t.equals("reminders") && counted("SELECT COUNT(*) FROM appointment_reminder_deliveries WHERE reminder_id=?", rid) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot delete this reminder setting because it has delivery history.");

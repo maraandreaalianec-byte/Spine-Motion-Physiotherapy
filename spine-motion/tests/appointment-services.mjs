@@ -6,8 +6,8 @@ import {
 } from '../frontend/src/services/appointmentServices.js';
 
 const configuredServices = [
-    { id: 21, name: 'Physical Therapy' },
-    { id: 22, name: 'Scoliosis Therapy' },
+    { id: 21, name: 'Physical Therapy', rate: 800 },
+    { id: 22, name: 'Scoliosis Therapy', rate: 1000.25 },
 ];
 const request = appointmentPayload({
     patient_id: '4',
@@ -16,6 +16,7 @@ const request = appointmentPayload({
 }, configuredServices);
 assert.equal(request.service_id, '22');
 assert.equal(request.patient_id, '4');
+assert.equal(request.expected_service_rate, '1000.25');
 
 const physicalTherapyRequest = appointmentPayload({
     patient_id: '4',
@@ -36,6 +37,8 @@ assert.throws(
     () => resolveAppointmentServiceId('21', configuredServices.slice(1)),
     /configured in Services and rates/i,
 );
+assert.throws(() => resolveAppointmentServiceId('21', [{ ...configuredServices[0], active: false }]),
+    /configured in Services and rates/i);
 assert.equal(resolveAppointmentServiceId('23', [
     ...configuredServices,
     { id: 23, name: 'physical therapy ' },
@@ -57,6 +60,7 @@ assert.match(recordsSource, /id={f\.key} required={f\.required}/);
 assert.match(recordsSource, /v = appointmentPayload\(v, refs\.services \|\| \[\], current\)/);
 assert.match(recordsSource, /!canView\(user, 'services'\)/);
 assert.match(recordsSource, /Your account needs View access to Services and rates/);
+assert.match(recordsSource, /Service rate <strong>\{money\(appointmentRate\)\}/);
 assert.match(recordsSource, /Object\.prototype\.hasOwnProperty\.call\(data, '\/records\/services'\)/);
 assert.match(recordsSource, /Services and rates data is unavailable/);
 assert.match(recordsSource, /body: JSON\.stringify\(v\)/);

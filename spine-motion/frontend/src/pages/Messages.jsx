@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { canWrite } from '../services/permissions';
 import { formatMessageTimestamp } from '../services/messageTimestamp';
 import { isIncomingMessage, messageSenderRole, messageStatus } from '../services/messageStatus';
 import { Heading, Modal } from '../components/Common';
 import PatientPicker from '../components/PatientPicker';
+import UserAvatar from '../components/UserAvatar';
 import { filterPatients } from '../services/patientSearch';
 
 const emptyWorkspace = { patients: [], messages: [], pending_delivery_ids: [] };
@@ -21,6 +22,26 @@ async function acknowledgeMessages(endpoint, ids) {
 
 function Actions({ label, open, toggle, close, children }) {
     const button = useRef(null);
+    const options = useRef(null);
+    useLayoutEffect(() => {
+        if (!open) return undefined;
+        const anchor = button.current;
+        const popup = options.current;
+        const position = () => {
+            const rect = anchor.getBoundingClientRect();
+            const { width, height } = popup.getBoundingClientRect();
+            const below = rect.bottom + 4;
+            popup.style.left = `${Math.max(4, Math.min(rect.right - width, window.innerWidth - width - 4))}px`;
+            popup.style.top = `${Math.max(4, below + height <= window.innerHeight ? below : rect.top - height - 4)}px`;
+        };
+        position();
+        window.addEventListener('resize', position);
+        window.addEventListener('scroll', position, true);
+        return () => {
+            window.removeEventListener('resize', position);
+            window.removeEventListener('scroll', position, true);
+        };
+    }, [open]);
     return <div className="message-actions"
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); }}
         onKeyDown={event => {
@@ -32,7 +53,7 @@ function Actions({ label, open, toggle, close, children }) {
         }}>
         <button type="button" className="btn outline message-actions-toggle" aria-label={label}
             aria-expanded={open} onClick={toggle} ref={button}>⋯</button>
-        {open && <div className="message-actions-options" role="group" aria-label={label}>{children}</div>}
+        {open && <div ref={options} className="message-actions-options" role="group" aria-label={label}>{children}</div>}
     </div>;
 }
 
@@ -88,11 +109,14 @@ export default function Messages({ user }) {
     const [syncErr, setSyncErr] = useState('');
     const [notice, setNotice] = useState('');
     const [busy, setBusy] = useState(false);
+    const [sending, setSending] = useState(false);
     const [foreground, setForeground] = useState(document.visibilityState === 'visible' && document.hasFocus());
     const [openMenu, setOpenMenu] = useState(null);
     const [operation, setOperation] = useState(null);
     const [operationError, setOperationError] = useState('');
     const threadRef = useRef(null);
+    const scrollState = useRef({ patientId: '', lastId: null, pinned: true });
+    const sentMessage = useRef(null);
     const inFlight = useRef(false);
     const refreshEpoch = useRef(0);
     const deliveredAckRef = useRef(new Set());
@@ -101,6 +125,7 @@ export default function Messages({ user }) {
     const selectedPatient = workspace.patients.find(row => String(row.id) === pid);
     const hasRecipient = Boolean(selectedPatient);
     const thread = hasRecipient && workspace.patientId === pid ? workspace.messages : emptyWorkspace.messages;
+    const lastId = thread.at(-1)?.id;
     const conversations = filterPatients(workspace.patients.filter(row => row.last_message_id), '');
 
     function refresh() {
@@ -111,12 +136,27 @@ export default function Messages({ user }) {
     function selectPatient(patientId) {
         if (String(patientId) === pid) return;
         refreshEpoch.current++;
+        scrollState.current = { patientId: '', lastId: null, pinned: true };
         setSelected(String(patientId));
         setText('');
         setErr('');
         setNotice('');
         setOpenMenu(null);
     }
+
+    useLayoutEffect(() => {
+        if (!hasRecipient || workspace.patientId !== pid) return;
+        const viewport = threadRef.current;
+        const previous = scrollState.current;
+        const sent = sentMessage.current;
+        const justSent = sent?.patientId === pid && thread.some(row => String(row.id) === String(sent.id));
+        if (justSent) sentMessage.current = null;
+        if (previous.patientId !== pid || justSent || (previous.pinned && lastId !== previous.lastId)) {
+            viewport.scrollTop = viewport.scrollHeight;
+        }
+        scrollState.current = { patientId: pid, lastId,
+            pinned: viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 32 };
+    }, [pid, lastId, hasRecipient, workspace.patientId, thread]);
 
     useEffect(() => {
         let timer = null;
@@ -217,7 +257,7 @@ export default function Messages({ user }) {
                 visibleIds.forEach(id => seenAckRef.current.delete(id));
                 setSyncErr(error.message);
             });
-        }, { threshold: 0.5 });
+        }, { root: threadRef.current, threshold: 0.5 });
         for (const element of threadRef.current.querySelectorAll('[data-message-id]')) {
             if (incomingUnseen.has(String(element.dataset.messageId))) observer.observe(element);
         }
@@ -251,12 +291,16 @@ export default function Messages({ user }) {
         return runMutation(async () => {
             setNotice('');
             setErr('');
+            setSending(true);
             try {
-                await api('/records/messages', { method: 'POST', body: JSON.stringify({ patient_id: pid, message: text.trim() }) });
+                const { id } = await api('/records/messages', { method: 'POST', body: JSON.stringify({ patient_id: pid, message: text.trim() }) });
+                sentMessage.current = { patientId: pid, id };
                 setText('');
                 refresh();
             } catch (error) {
                 setErr(error.message);
+            } finally {
+                setSending(false);
             }
         });
     }
@@ -321,77 +365,113 @@ export default function Messages({ user }) {
         <Heading title="Secure messaging" description="Private clinic and patient conversations.">
             <button className="btn outline" type="button" disabled={loading} onClick={refresh}>Refresh messages</button>
         </Heading>
-        {(err || syncErr) && <p className="error" role="alert">{err || syncErr}</p>}
-        {notice && <p className="notice" role="status">{notice}</p>}
         <div className={'conversation' + (patient ? ' patient-conversation' : '')}>
-            {!patient && <section className="card stack">
+            {!patient && <section className="card message-sidebar" aria-label="Patient conversations">
                 <h2>Patients</h2>
                 <PatientPicker value={pid} patients={workspace.patients} onSelect={selectPatient}
+                    label="Search patients" hideLabel placeholder="Search patients..."
+                    optionAccessory={row => <UserAvatar user={row} accountId={row.profile_user_id} size="message"/>}
                     empty="No active patients available." disabled={busy}
                     loading={loading && !workspace.patients.length} error={!workspace.patients.length && syncErr}/>
-                {!loading && !conversations.length && <p className="muted">No conversations yet.</p>}
-                {conversations.map(row => <button type="button" disabled={busy} key={row.id}
-                    aria-pressed={String(row.id) === pid}
-                    className={'btn message-thread-select ' + (String(row.id) === pid ? '' : 'outline')}
-                    onClick={() => selectPatient(row.id)}>
-                    <span>{row.name}{row.unread_count > 0 && <small className="message-unread">{row.unread_count} unread</small>}</span>
-                    <small className="message-preview">{row.preview}</small>
-                    <small>{formatMessageTimestamp(row.sent_at)}</small>
-                </button>)}
+                <div className="message-conversation-list">
+                    {!loading && !syncErr && !conversations.length && <p className="muted">No conversations yet.</p>}
+                    {conversations.map(row => <button type="button" disabled={busy} key={row.id}
+                        aria-pressed={String(row.id) === pid}
+                        className={'btn message-thread-select ' + (String(row.id) === pid ? '' : 'outline')}
+                        onClick={() => selectPatient(row.id)}>
+                        <span className="message-thread-details">
+                            <span className="message-thread-name"><span title={row.name}>{row.name}</span>
+                                {row.unread_count > 0 && <small className="message-unread">{row.unread_count} unread</small>}
+                            </span>
+                            <small className="message-preview" title={row.preview}>{row.preview}</small>
+                            <small className="message-preview">{formatMessageTimestamp(row.sent_at)}</small>
+                        </span>
+                        <UserAvatar user={row} accountId={row.profile_user_id} size="conversation"/>
+                    </button>)}
+                </div>
             </section>}
-            <section className="card stack">
+            <section className="card message-panel" aria-label="Conversation">
                 <div className="message-heading">
-                    <h2>{patient ? 'Spine & Motion clinic' : selectedPatient?.name || 'Select a patient'}</h2>
+                    <h2 title={patient ? 'Spine & Motion clinic' : selectedPatient?.name}>
+                        {patient ? 'Spine & Motion clinic' : selectedPatient?.name || 'Select a patient'}
+                    </h2>
+                    {patient ? <UserAvatar user={{ name: 'Spine Motion' }} clinic size="chat-header"/>
+                        : selectedPatient && <UserAvatar user={selectedPatient} accountId={selectedPatient.profile_user_id} size="chat-header"/>}
                     {patient && selectedPatient?.unread_count > 0 &&
                         <small className="message-unread">{selectedPatient.unread_count} unread</small>}
-                    {writable && hasRecipient && thread.length > 0 && menu('conversation', 'Conversation actions',
-                        <button type="button" className="message-destructive"
-                            onClick={() => openOperation({ kind: 'conversation', step: 1 })}><TrashIcon/> Delete Conversation</button>)}
+                    <div className="message-heading-actions">
+                        {writable && hasRecipient && thread.length > 0 && menu('conversation', 'Conversation actions',
+                            <button type="button" className="message-destructive"
+                                onClick={() => openOperation({ kind: 'conversation', step: 1 })}><TrashIcon/> Delete Conversation</button>)}
+                    </div>
                 </div>
-                <div className="thread" ref={threadRef}>
-                    {loading && !thread.length ? <p className="empty">Loading…</p> : thread.map(m => {
+                <div className="thread" ref={threadRef} role="region" aria-label="Message history" tabIndex={0} onScroll={event => {
+                    const viewport = event.currentTarget;
+                    scrollState.current.pinned = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 32;
+                }}>
+                    {thread.map((m, index) => {
                         const senderRole = messageSenderRole(m, user.role);
                         const roleClass = senderRole ? senderRole.toLowerCase() : 'unknown';
                         const roleLabel = senderRole
                             ? senderRole.charAt(0) + senderRole.slice(1).toLowerCase()
                             : 'Clinic';
                         const senderName = m.sender_name || (m.owned && user.name) || m.sender || 'Unknown sender';
-                        return <div className={'message-group ' + (m.owned ? 'mine' : '')}
+                        const sameSender = m.sender_id != null && m.sender_id === thread[index - 1]?.sender_id;
+                        const senderAvatar = { name: senderName, profile_picture_updated_at: m.sender_profile_picture_updated_at };
+                        return <div className={'message-group' + (m.owned ? ' mine' : '') + (sameSender ? ' same-sender' : '')}
                             data-message-id={m.id} key={m.id}>
-                            <div className="message-sender">
-                                <strong className="message-sender-name">{senderName}</strong>
-                                <span className={'message-role role-' + roleClass}>{roleLabel}</span>
-                            </div>
-                            <div className="message-bubble-row">
-                                <div className={'bubble role-' + roleClass + (m.deleted_at ? ' message-deleted' : '')}>
-                                    {m.deleted_at ? deletedPlaceholder : m.message}
+                            <UserAvatar user={senderAvatar} accountId={m.sender_id} size="message"/>
+                            <div className="message-content">
+                                <div className="message-sender">
+                                    <strong className="message-sender-name">{senderName}</strong>
+                                    <span className={'message-role role-' + roleClass}>{roleLabel}</span>
                                 </div>
-                                {writable && menu(m.id, 'Message actions', <>
-                                    {m.owned && !m.deleted_at && <button type="button"
-                                        onClick={() => openOperation({ kind: 'edit', id: m.id, text: m.message, revision: m.revision })}>Edit Message</button>}
-                                    <button type="button" className="message-destructive"
-                                        onClick={() => openOperation({ kind: 'message', id: m.id, scope: 'me',
-                                            allowEveryone: m.owned && !m.deleted_at, step: 1 })}>
-                                        <TrashIcon/> {m.owned && !m.deleted_at ? 'Delete Message' : 'Delete for Me'}
-                                    </button>
-                                </>)}
+                                <div className="message-bubble-row">
+                                    <div className={'bubble role-' + roleClass + (m.deleted_at ? ' message-deleted' : '')}>
+                                        {m.deleted_at ? deletedPlaceholder : m.message}
+                                    </div>
+                                    {writable && menu(m.id, 'Message actions', <>
+                                        {m.owned && !m.deleted_at && <button type="button"
+                                            onClick={() => openOperation({ kind: 'edit', id: m.id, text: m.message, revision: m.revision })}>Edit Message</button>}
+                                        <button type="button" className="message-destructive"
+                                            onClick={() => openOperation({ kind: 'message', id: m.id, scope: 'me',
+                                                allowEveryone: m.owned && !m.deleted_at, step: 1 })}>
+                                            <TrashIcon/> {m.owned && !m.deleted_at ? 'Delete Message' : 'Delete for Me'}
+                                        </button>
+                                    </>)}
+                                </div>
+                                <small className="message-timestamp">{formatMessageTimestamp(m.created_at)}</small>
+                                {m.owned && !m.deleted_at && <small className={'message-status ' + (m.seen_at ? 'seen' : '')}>
+                                    {messageStatus(m)}
+                                </small>}
+                                {m.edited_at && !m.deleted_at && <small className="message-timestamp">Edited</small>}
                             </div>
-                            <small className="message-timestamp">{formatMessageTimestamp(m.created_at)}</small>
-                            {m.owned && !m.deleted_at && <small className={'message-status ' + (m.seen_at ? 'seen' : '')}>
-                                {messageStatus(m)}
-                            </small>}
-                            {m.edited_at && !m.deleted_at && <small className="message-timestamp">Edited</small>}
                         </div>;
                     })}
-                    {!loading && !thread.length && <p className="empty">{hasRecipient ? 'No messages yet.'
-                        : patient ? 'This conversation is unavailable.' : 'Select a patient to start a conversation.'}</p>}
+                    {!thread.length && <div className="message-empty">
+                        {loading ? <p role="status">Loading messages…</p> : syncErr ? <>
+                            <h3>Unable to load messages</h3>
+                            <button type="button" className="btn outline" onClick={refresh}>Retry</button>
+                        </> : hasRecipient ? <>
+                            <h3>Start a conversation</h3>
+                            <p>No messages yet. Send a message to begin the conversation.</p>
+                        </> : patient ? <p>This conversation is unavailable.</p> : <>
+                            <h3>Select a conversation</h3>
+                            <p>Choose a patient to start or continue a conversation.</p>
+                        </>}
+                    </div>}
                 </div>
-                {writable && hasRecipient && <form className="toolbar" onSubmit={send}>
-                    <input aria-label="Message" placeholder="Write a message…" value={text}
-                        onChange={event => setText(event.target.value)}/>
-                    <button className="btn" disabled={busy || !text.trim()}>Send</button>
-                </form>}
-                {!writable && <p className="muted">View-only access. Contact the owner to request editing permission.</p>}
+                <footer className="message-composer">
+                    <div className="message-feedback">
+                        {(err || syncErr) && <p className="error" role="alert" title={err || syncErr}>{err || syncErr}</p>}
+                        {notice && <p className="notice" role="status">{notice}</p>}
+                    </div>
+                    {writable ? <form onSubmit={send}>
+                        <input aria-label="Message" placeholder="Write a message…" value={text} disabled={!hasRecipient} readOnly={busy}
+                            onChange={event => setText(event.target.value)}/>
+                        <button className="btn" disabled={busy || !hasRecipient || !text.trim()}>{sending ? 'Sending…' : 'Send'}</button>
+                    </form> : <p className="muted">View-only access. Contact the owner to request editing permission.</p>}
+                </footer>
             </section>
         </div>
         {operation?.kind === 'edit' && <Modal title="Edit Message" close={closeOperation}>

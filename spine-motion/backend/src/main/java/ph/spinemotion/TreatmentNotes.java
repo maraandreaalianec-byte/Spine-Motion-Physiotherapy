@@ -25,7 +25,7 @@ final class TreatmentNotes {
                n.created_at AT TIME ZONE 'UTC' AS created_at,n.updated_at,n.finalized_at,p.name AS patient_name,
                COALESCE(n.appointment_time,a.visit_time)::text AS visit_time,
                COALESCE(n.appointment_type,a.visit_type) AS visit_type,
-               COALESCE(n.service_name,s.name) AS appointment_service,
+               COALESCE(n.service_name,a.service_name_snapshot,s.name) AS appointment_service,
                program.name AS program_name,
                COALESCE(program.custom_exercise_name, pe.name) AS program_exercise_name,
                program.video_url AS program_video_url
@@ -73,7 +73,7 @@ final class TreatmentNotes {
             "patients", patients,
             "appointments", db.queryForList("""
                 SELECT a.id,a.patient_id,a.visit_date::text AS visit_date,a.visit_time::text AS visit_time,
-                       a.status,a.visit_type,s.name AS service_name,
+                       a.status,a.visit_type,COALESCE(a.service_name_snapshot,s.name) AS service_name,
                        EXISTS (SELECT 1 FROM notes n WHERE n.appointment_id=a.id AND n.patient_id=a.patient_id) AS has_treatment_note
                 FROM appointments a JOIN services s ON s.id=a.service_id JOIN patients p ON p.id=a.patient_id
                 WHERE a.status IN ('Scheduled','Completed') AND p.archived_at IS NULL
@@ -125,7 +125,8 @@ final class TreatmentNotes {
         Map<String, Object> appointment = Map.of();
         if (appointmentId != null) {
             appointment = requiredRow(db.queryForList("""
-                SELECT a.patient_id,a.status,a.visit_date,a.visit_time,a.visit_type,s.name AS service_name
+                SELECT a.patient_id,a.status,a.visit_date,a.visit_time,a.visit_type,
+                       COALESCE(a.service_name_snapshot,s.name) AS service_name
                 FROM appointments a JOIN services s ON s.id=a.service_id WHERE a.id=? FOR UPDATE OF a
                 """, appointmentId), "Appointment not found");
             if (!Objects.equals(patientId, appointment.get("patient_id"))) throw bad("The appointment belongs to a different patient.");

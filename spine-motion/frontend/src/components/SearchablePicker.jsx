@@ -2,7 +2,7 @@ import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 
 export default function SearchablePicker({
     label, placeholder, value, selectedLabel, items, search, empty, noMatches,
-    helper, disabled, readOnly, allowNone, trailingOption, onSelect, className = '', loading, loadingMessage = 'Loading choices…', error, required, onOpen, validationError,
+    helper, disabled, readOnly, allowNone, trailingOption, onSelect, className = '', loading, loadingMessage = 'Loading choices…', error, required, onOpen, validationError, hideLabel, optionAccessory,
 }) {
     const id = useId();
     const input = useRef(null);
@@ -98,8 +98,9 @@ export default function SearchablePicker({
         }
     }
     return <div className={`field searchable-picker ${className}`.trim()}>
-        <label htmlFor={id}>{label}{required && <span aria-hidden="true"> *</span>}</label>
+        {!hideLabel && <label htmlFor={id}>{label}{required && <span aria-hidden="true"> *</span>}</label>}
         <div className="searchable-picker-input"><input ref={input} id={id} role="combobox" type="text" autoComplete="off"
+            aria-label={hideLabel ? label : undefined}
             aria-autocomplete="list" aria-expanded={expanded} aria-controls={expanded ? id + '-choices' : undefined}
             aria-required={required || undefined} aria-busy={loading || undefined}
             aria-invalid={!!validationError || undefined}
@@ -124,7 +125,8 @@ export default function SearchablePicker({
                 aria-selected={String(option.id) === value} data-highlighted={index === active}
                 className="patient-search-option" onMouseDown={event => event.preventDefault()}
                 onClick={() => select(option)}>
-                {option.name}{option.detail && <small className="muted"> · {option.detail}</small>}
+                {optionAccessory ? <><span>{option.name}{option.detail && <small className="muted"> · {option.detail}</small>}</span>
+                    {optionAccessory(option)}</> : <>{option.name}{option.detail && <small className="muted"> · {option.detail}</small>}</>}
             </div>)}
             {!trailingOption && status && <div className="patient-search-empty" role="status">{status}</div>}
         </div>}

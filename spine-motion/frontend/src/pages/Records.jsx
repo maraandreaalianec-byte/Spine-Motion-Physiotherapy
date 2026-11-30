@@ -10,12 +10,17 @@ import { appointmentPayload } from '../services/appointmentServices';
 import { clinicScheduleForDate, isClinicAppointmentTime, isSameAppointmentTime } from '../services/appointmentSchedule';
 import { comparePatientNames, filterPatientReferences, matchesPatientName, normalizePatientSearch } from '../services/patientSearch';
 import PatientPicker, { patientLoadError } from '../components/PatientPicker';
+import UserAvatar from '../components/UserAvatar';
 import SearchablePicker from '../components/SearchablePicker';
 import RecordPayment from '../components/RecordPayment';
 import CreateBill from '../components/CreateBill';
+import ServiceForm from '../components/ServiceForm';
+import IncomeForm from '../components/IncomeForm';
+import IncomeDetails from '../components/IncomeDetails';
+import PaymentReceipt, { BillReceipts, receiptMoney } from '../components/PaymentReceipt';
 import { FinanceDetails } from '../components/FinanceFields';
 import { billChargeRows } from '../services/billForm';
-import { formatPaymentDate, paymentBillLabel, paymentCents, paymentPeso } from '../services/paymentForm';
+import { formatPaymentDate, paymentBillLabel, paymentCents, paymentMethodLabel, paymentPeso } from '../services/paymentForm';
 import { ExerciseField, ExerciseVideo, exerciseDetailFields } from '../components/ExerciseDetails';
 import StaffAccessNotice from '../components/StaffAccessNotice';
 import { OTHERS_OPTION, exerciseDefaults, filterExerciseOptions, isValidExerciseVideoUrl, prescriptionKeys, uniqueExercises } from '../services/exerciseLibrary';
@@ -27,11 +32,12 @@ import { useData, Heading, Modal, Display, Status } from '../components/Common';
 const savedExerciseOption = '__saved_exercise__';
 const statusField = { key: 'status', label: 'Status', type: 'text' };
 const titles = {
-    patients: 'Register patient', appointments: 'Create appointment', bills: 'Create bill', payments: 'Record payment', notes: 'New session note', programs: 'Assign exercise', messages: 'Send message', income: 'Record income', expenses: 'Record expense', users: 'Create account'
+    patients: 'Register patient', services: 'Add service', appointments: 'Create appointment', bills: 'Create bill', payments: 'Record payment', notes: 'New session note', programs: 'Assign exercise', messages: 'Send message', income: 'Record income', expenses: 'Record expense', users: 'Create account'
 };
 export default function Records({ module, user, refreshAccess }) {
     const m = modules[module], patient = user.role === 'PATIENT', owner = user.role === 'OWNER';
     const writable = canWrite(user, module);
+    const canViewReceipts = canView(user, 'payments') && canView(user, 'bills');
     // Load this module and the related records used by dropdown fields.
     const refsNeeded = [...new Set(m.fields.filter(f => f.type === 'ref').map(f => f.ref))];
     const paths = [...new Set([module, ...refsNeeded.filter(t => canView(user, t))])].map(x => '/records/' + x);
@@ -62,8 +68,11 @@ export default function Records({ module, user, refreshAccess }) {
     const [paymentOpen, setPaymentOpen] = useState(false);
     const [billOpen, setBillOpen] = useState(false);
     const [paymentNotice, setPaymentNotice] = useState('');
+    const [serviceNotice, setServiceNotice] = useState('');
+    const [incomeNotice, setIncomeNotice] = useState('');
+    const [receiptView, setReceiptView] = useState(null);
     useEffect(() => {
-        if (!['bills', 'payments'].includes(module)) return undefined;
+        if (!['bills', 'payments', 'patients', 'users', 'services', 'income'].includes(module)) return undefined;
         window.addEventListener('focus', refresh);
         return () => window.removeEventListener('focus', refresh);
     }, [module, refresh]);
@@ -85,11 +94,12 @@ export default function Records({ module, user, refreshAccess }) {
     const detail = module === 'appointments' && detailSelection
         ? records.find(row => row.id === detailSelection.id)
         : detailSelection;
+    const appointmentFormOpen = module === 'appointments' && Boolean(form);
     useEffect(() => {
-        if (module !== 'appointments' || patient) return undefined;
+        if (module !== 'appointments' || (patient && !appointmentFormOpen)) return undefined;
         window.addEventListener('focus', refresh);
         return () => window.removeEventListener('focus', refresh);
-    }, [module, patient, refresh]);
+    }, [module, patient, appointmentFormOpen, refresh]);
     useEffect(() => {
         if (!canViewTreatmentNotes) return undefined;
         window.addEventListener('focus', refreshNoteLinks);
@@ -113,11 +123,16 @@ export default function Records({ module, user, refreshAccess }) {
     const currentAppointment = module === 'appointments' && form?.id ? editSnapshot.current : null;
     const unchangedAppointmentTime = currentAppointment && form.visit_date === appointmentDateValue(currentAppointment.visit_date)
         && isSameAppointmentTime(form.visit_time, currentAppointment.visit_time);
-    const serviceOptions = refs.services || [];
+    const serviceOptions = (refs.services || []).filter(service => service.active !== false);
+    const appointmentServiceUnchanged = currentAppointment && String(currentAppointment.service_id) === String(form.service_id);
+    const appointmentRate = appointmentServiceUnchanged ? currentAppointment.service_rate
+        : serviceOptions.find(service => String(service.id) === String(form?.service_id))?.rate;
     let visible = m.fields.filter(f => ![
         'password', 'instructions', 'subjective', 'objective', 'assessment', 'plan', 'template', 'description', 'reason', 'meeting_link', 'address', 'consent_date', 'custom_exercise_name', 'video_url'
     ].includes(f.key));
     if (module === 'exercises') visible.push({ key: 'video_url', label: 'Video Guide' });
+    if (module === 'services') visible.push(statusField);
+    if (module === 'income') visible = [...m.fields, { key: 'payment_method', label: 'Payment Method' }];
     if (patient && module === 'programs') visible.push({ key: 'video_url', label: 'Exercise video' });
     if (module === 'bills')
         visible = [...visible.filter(f => !['discount', 'discount_type', 'discount_source'].includes(f.key)), { key: 'paid', label: 'Paid', type: 'number' }, { key: 'balance', label: 'Balance', type: 'number' }, statusField];
@@ -133,6 +148,13 @@ export default function Records({ module, user, refreshAccess }) {
             const { name, ...otherFields } = record;
             return matchesPatientName(name, query) ||
                 (!/^\p{L}$/u.test(query) && Object.values(otherFields).some(value => normalizePatientSearch(value).includes(query)));
+        }
+        if (module === 'income') {
+            const ids = [record.id, record.payment_id, record.bill_id].filter(id => id != null);
+            return ids.some(id => String(id) === query || '#' + id === query)
+                || [record.description, record.source, record.reference_no, record.payment_method, record.service_name]
+                    .some(value => String(value ?? '').toLowerCase().includes(query))
+                || matchesPatientName(record.patient_name, query);
         }
         return (module === 'payments' && paymentBillLabel(record).toLowerCase().includes(query))
             || JSON.stringify(record).toLowerCase().includes(query) || visible.some(f => f.type === 'ref' &&
@@ -152,9 +174,11 @@ export default function Records({ module, user, refreshAccess }) {
     const removingByArchive = module === 'patients' && patientAction === 'archive';
     const deletable = confirmDeletion
         ? !patient && canView(user, module)
-        : owner && !['users', 'bills', 'payments', 'messages'].includes(module);
+        : owner && !['users', 'bills', 'payments', 'messages', 'services'].includes(module);
     function begin(row) {
         setErr('');
+        if (module === 'services') setServiceNotice('');
+        if (module === 'income') setIncomeNotice('');
         setReceipt(null);
         const next = row ? { ...row, password: '' } : Object.fromEntries(m.fields.map(f => [f.key, f.type === 'date' ? today() : f.type === 'checkbox' ? f.key === 'active' : f.type === 'select' ? f.ref.split(',')[0] : '']));
         if (module === 'programs') {
@@ -218,19 +242,29 @@ export default function Records({ module, user, refreshAccess }) {
     }
 
     function openDetail(row) {
+        if (module === 'payments' && canViewReceipts) {
+            showReceipt(row.id);
+            return;
+        }
         setDetail(row);
         if (patientAppointments) syncNow();
+    }
+    function showReceipt(paymentId, autoPrint = false) {
+        if (canViewReceipts) setReceiptView({ paymentId, autoPrint });
     }
     let formFields = m.fields.filter(f => !(patient && ['patient_id', 'status', 'meeting_link'].includes(f.key)) && !(module === 'programs' && ['custom_exercise_name'].includes(f.key)));
     // Submit a new or edited record to the backend, then refresh the list.
     async function save(e) {
         e.preventDefault();
-        if (['appointments', 'patients', 'programs', 'exercises'].includes(module) && saveInFlight.current) return;
+        if (['appointments', 'patients', 'programs', 'exercises', 'services', 'income'].includes(module) && saveInFlight.current) return;
         saveInFlight.current = true;
         setBusy(true);
         setErr('');
         try {
             let v = Object.fromEntries(formFields.map(f => [f.key, form[f.key]]));
+            if (module === 'income' && (paymentCents(v.amount) ?? 0n) <= 0n) {
+                throw new Error('Enter an amount greater than zero with up to two decimal places.');
+            }
             if (formFields.some(f => f.ref === 'patients' && f.required && !v[f.key])) {
                 throw new Error('Select a patient from the search results.');
             }
@@ -279,11 +313,14 @@ export default function Records({ module, user, refreshAccess }) {
                     showCredentials('Patient Registered Successfully', result.credentials);
                 }
             }
+            if (module === 'services') setServiceNotice(form.id ? 'Service updated.' : 'Service added.');
+            if (module === 'income') setIncomeNotice(form.id ? 'Income updated successfully.' : 'Income recorded successfully.');
             setForm(null);
             refresh();
         }
         catch (e) {
             setErr(e.message);
+            if (module === 'appointments' && (e.status === 409 || e.status === 400)) refresh();
         }
         finally {
             saveInFlight.current = false;
@@ -370,14 +407,28 @@ export default function Records({ module, user, refreshAccess }) {
             setDeleteSuccess('');
             return;
         }
-        if (!confirm(`Delete record #${row.id}? This will be recorded in the audit log.`))
+        if (module === 'services' && deleteInFlight.current) return;
+        if (!confirm(module === 'services' ? `Deactivate ${row.name}? Existing appointments and bills will keep this service.`
+            : `Delete record #${row.id}? This will be recorded in the audit log.`))
             return;
+        if (module === 'services') {
+            deleteInFlight.current = true;
+            setDeleteBusy(true);
+            setErr('');
+            setServiceNotice('');
+        }
         try {
             await api('/records/' + module + '/' + row.id, { method: 'DELETE' });
+            if (module === 'services') setServiceNotice('Service deactivated.');
             refresh();
         }
         catch (e) {
             setErr(e.message);
+        } finally {
+            if (module === 'services') {
+                deleteInFlight.current = false;
+                setDeleteBusy(false);
+            }
         }
     }
     function closeDeletion() {
@@ -445,8 +496,8 @@ export default function Records({ module, user, refreshAccess }) {
             setCancelBusy(false);
         }
     }
-    const detailBill = module === 'payments' && detail
-        ? refs.bills?.find(bill => bill.id === detail.bill_id) : null;
+    const incomeSources = module === 'income'
+        ? [...new Set(records.filter(row => !row.payment_id).map(row => row.source).filter(Boolean))].sort() : [];
     return <><Heading title={patient && module === 'appointments' ? 'My appointments' : m.title} description={`${records.length} records · ${patient ? 'Your clinic portal' : 'Clinic workspace'}`}>
         {writable && <button className="btn" onClick={() => {
             if (module === 'payments') { setPaymentNotice(''); setPaymentOpen(true); }
@@ -454,11 +505,13 @@ export default function Records({ module, user, refreshAccess }) {
             else begin();
         }}>＋ {patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'Add record'}</button>}
     </Heading>{paymentNotice && <p className="notice" role="status">{paymentNotice}</p>}{noteMessage && <p className="notice" role="status">{noteMessage}</p>}
+    {serviceNotice && <p className="notice" role="status">{serviceNotice}</p>}
+    {incomeNotice && <p className="notice" role="status">{incomeNotice}</p>}
     {module === 'programs' && user.role === 'STAFF' && !writable && <StaffAccessNotice moduleName="exercise programs"
         authorization="assignment" refreshAccess={refreshAccess}/>}
     {noteLinksError && <div className="notice" role="alert">Treatment note links are unavailable. <button type="button" className="btn outline" onClick={refreshNoteLinks}>Retry links</button></div>}
     {exerciseSaveNotice && module === 'programs' && <div className="notice" role="status">{exerciseSaveNotice}</div>}
-    {deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{cancelSuccess && <div className="notice" role="status">{cancelSuccess}</div>}{module === 'bills' && <div className="notice">Bills are generated from completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
+    {deleteSuccess && <div className="notice" role="status">{deleteSuccess}</div>}{cancelSuccess && <div className="notice" role="status">{cancelSuccess}</div>}{module === 'bills' && <div className="notice">Bills are issued for completed visits. Payments update balances automatically. {patient ? '' : 'Select Payment history to record a payment.'}</div>}{module === 'appointments' && <div className="notice">
         {patient ? 'New requests are pending until the clinic approves them.' : 'Use Edit to approve, decline, reschedule or complete appointments. Time conflicts are checked by the server.'}
     </div>}{module === 'appointments' && (!loading || deleteSuccess) && <Calendar
         rows={records}
@@ -503,7 +556,7 @@ export default function Records({ module, user, refreshAccess }) {
             </>}
         </div>
         {loading ? <p className="empty">Loading records…</p> : <div className="tablewrap">
-            <table>
+            <table className={module === 'income' ? 'income-table' : undefined}>
                 <thead>
                     <tr>
                         <th>ID</th>
@@ -515,7 +568,13 @@ export default function Records({ module, user, refreshAccess }) {
                     {rows.map(r => <tr key={r.id}>
                         <td>#{r.id}</td>
                         {visible.map(f => <td key={f.key}>
-                            {module === 'appointments' && f.key === 'visit_date'
+                            {module === 'income' && f.key === 'amount' ? receiptMoney(r.amount)
+                                : module === 'income' && f.key === 'payment_method' ? (r.payment_method ? paymentMethodLabel(r.payment_method) : '—')
+                                : module === 'services' && f.key === 'status' ? <Status value={r.active ? 'Active' : 'Inactive'}/>
+                                : f.key === 'name' && (module === 'patients' || module === 'users')
+                                ? <span className="avatar-name"><UserAvatar user={r}
+                                    accountId={module === 'users' ? r.id : r.profile_user_id} size="message"/>{r.name}</span>
+                                : module === 'appointments' && f.key === 'visit_date'
                                 ? formatAppointmentDate(r[f.key])
                                 : module === 'appointments' && f.key === 'visit_time'
                                     ? formatAppointmentTime(r[f.key])
@@ -530,7 +589,8 @@ export default function Records({ module, user, refreshAccess }) {
                         <td>
                             <div className="actions">
                                 {module === 'patients' && !patient ? <Link className="btn outline" to={'/patients/' + r.id}>Profile</Link> : <button className="btn outline" onClick={() => openDetail(r)}>View</button>}
-                                {editable && <button className="btn outline" onClick={() => begin(r)}>Edit</button>}
+                                {module === 'income' && r.payment_id && canViewReceipts && <button type="button" className="btn outline" onClick={() => showReceipt(r.payment_id)}>View Receipt</button>}
+                                {editable && (module !== 'income' || !r.payment_id) && <button className="btn outline" onClick={() => begin(r)}>Edit</button>}
                                 {patient && module === 'appointments' && r.status === 'Pending' && <button
                                     type="button"
                                     className="btn danger"
@@ -540,11 +600,11 @@ export default function Records({ module, user, refreshAccess }) {
                                         setCancelTarget(r);
                                     }}
                                 >Cancel Appointment</button>}
-                                {deletable && <button type="button" className={confirmDeletion ? 'btn record-delete' : 'btn danger'} disabled={module === 'patients' && deleteBusy} onClick={() => del(r)}>Delete</button>}
+                                {deletable && (module !== 'income' || !r.payment_id) && <button type="button" className={confirmDeletion ? 'btn record-delete' : 'btn danger'} disabled={module === 'patients' && deleteBusy} onClick={() => del(r)}>Delete</button>}
+                                {module === 'services' && owner && r.active && <button type="button" className="btn danger"
+                                    disabled={deleteBusy} onClick={() => del(r)}>Deactivate</button>}
                                 {module === 'appointments' && treatmentNoteAction(r)}
-                                {module === 'payments' && <button className="btn outline" onClick={() => {
-        setDetail(r);
-    }}>Receipt details</button>}
+                                {module === 'payments' && canViewReceipts && <button type="button" className="btn outline" onClick={() => showReceipt(r.id)}>Receipt details</button>}
                             </div>
                         </td>
                     </tr>)}
@@ -611,8 +671,10 @@ export default function Records({ module, user, refreshAccess }) {
                 </button>
             </div>
         </div>
-    </Modal>}{form && <Modal title={accountStatus ? 'Patient Login Account' : form.id ? 'Edit record' : patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'New record'} close={() => {
-        if (busy && ['patients', 'programs', 'exercises'].includes(module)) return;
+    </Modal>}{form && <Modal title={module === 'income' ? (form.id ? 'Edit Income' : 'Record Income')
+        : module === 'services' ? (form.id ? 'Edit Service' : 'Add Service')
+        : accountStatus ? 'Patient Login Account' : form.id ? 'Edit record' : patient && module === 'appointments' ? 'Request appointment' : titles[module] || 'New record'} close={() => {
+        if (busy && ['patients', 'programs', 'exercises', 'services', 'income'].includes(module)) return;
         if (accountStatus) {
             setAccountStatus(null);
             setErr('');
@@ -630,7 +692,11 @@ export default function Records({ module, user, refreshAccess }) {
                     {accountStatus === 'pending' ? 'Replace activation code' : 'Create linked account'}
                 </button>}
             </div>
-        </> : <form onSubmit={save}>
+        </> : module === 'services' ? <ServiceForm service={form} busy={busy} error={err} save={save}
+            update={(key, value) => setForm(current => ({ ...current, [key]: value }))} cancel={() => setForm(null)}/>
+        : module === 'income' ? <IncomeForm form={form} sources={incomeSources} busy={busy} error={err} save={save}
+            update={(key, value) => setForm(current => ({ ...current, [key]: value }))} close={() => setForm(null)}/>
+        : <form onSubmit={save}>
             {err && <p className="error">{err}</p>}
             {module === 'appointments' && <section className="appointment-hours-panel" aria-label="Clinic Operating Hours">
                 <div className="appointment-hours-heading">
@@ -752,12 +818,17 @@ export default function Records({ module, user, refreshAccess }) {
         }
         return <div key={f.key} className={'field ' + (f.type === 'textarea' ? 'wide' : '')}>
                         <label htmlFor={f.key}>{f.label}{f.required ? ' *' : ''}</label>
-                        {module === 'appointments' && f.key === 'service_id' ? <select id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)}>
+                        {module === 'appointments' && f.key === 'service_id' ? <><select id={f.key} required={f.required} value={value} onChange={e => change(e.target.value)} disabled={busy || loading}>
                             <option value="">Select a service</option>
-                            {serviceOptions.map(service => <option key={service.id} value={String(service.id)}>{service.name}</option>)}
+                            {serviceOptions.map(service => <option key={service.id} value={String(service.id)}>
+                                {String(service.id) === String(currentAppointment?.service_id) ? currentAppointment.service_name : service.name}
+                            </option>)}
                             {value && !serviceOptions.some(service => String(service.id) === value) &&
-                                <option value={value}>{currentAppointment?.service_name || '#' + value}</option>}
-                        </select> : module === 'appointments' && f.key === 'visit_type' ? <select
+                                String(currentAppointment?.service_id) === value && <option value={value}>{currentAppointment.service_name || '#' + value}</option>}
+                        </select>
+                        {appointmentRate != null && <output className="appointment-service-rate" aria-live="polite" htmlFor={f.key}>
+                            Service rate <strong>{money(appointmentRate)}</strong>
+                        </output>}</> : module === 'appointments' && f.key === 'visit_type' ? <select
                             id={f.key}
                             required={f.required}
                             value={value}
@@ -849,7 +920,6 @@ export default function Records({ module, user, refreshAccess }) {
                     </div>
                 </>}
             </div>
-            {module === 'appointments' && <p className="muted">Appointments use existing service records and rates. Add or update rates in Services and rates; creating an appointment does not set a price.</p>}
             <div className="formactions">
                 {module === 'patients' && form.id && writable && <button type="button" className="btn outline" onClick={managePatientAccount} disabled={busy}>Manage patient account</button>}
                 <button type="button" className="btn outline" disabled={['patients', 'programs', 'exercises'].includes(module) && busy} onClick={() => setForm(null)}>Cancel</button>
@@ -877,7 +947,11 @@ export default function Records({ module, user, refreshAccess }) {
         setPaymentOpen(false);
         setPaymentNotice('Payment recorded successfully.');
         refresh();
-    }}/>}{detail && <Modal title={`${m.title} · #${detail.id}`} close={() => setDetail(null)}>
+    }}/>}{receiptView && canViewReceipts && <PaymentReceipt key={receiptView.paymentId} {...receiptView}
+        close={() => setReceiptView(null)}/>
+    }{detail && !receiptView && module === 'income' && <IncomeDetails key={detail.id} incomeId={detail.id} paymentId={detail.payment_id}
+        canViewReceipts={canViewReceipts} showReceipt={showReceipt} close={() => setDetail(null)}/>
+    }{detail && !receiptView && module !== 'income' && <Modal title={`${m.title} · #${detail.id}`} close={() => setDetail(null)}>
         {patientAppointments && syncError && <p className="error" role="alert">{syncError}</p>}
         {module === 'bills' && <FinanceDetails values={[
             ['Bill ID', '#' + detail.id],
@@ -892,6 +966,7 @@ export default function Records({ module, user, refreshAccess }) {
             ['Due Date', formatPaymentDate(detail.due_date)],
             ['Payment Status', <Status value={detail.status}/>],
         ]}/>}
+        {module === 'bills' && canViewReceipts && <BillReceipts key={detail.id} billId={detail.id} showReceipt={showReceipt}/>}
         {module !== 'bills' && (module === 'programs' ? exerciseDetailFields(m.fields, detail) : m.fields)
             .filter(f => f.key !== 'password' && !((patientAppointments || (patient && module === 'programs')) && f.key === 'patient_id')
                 && !(patientAppointments && f.key === 'meeting_link')).map(f => <div className="listrow" key={f.key}>
@@ -911,21 +986,10 @@ export default function Records({ module, user, refreshAccess }) {
             </span>
         </div>)}
         {patientAppointments && <MeetingLink appointment={detail}/>}
-        {module === 'appointments' && treatmentNoteAction(detail)}
-        {module === 'payments' && detailBill && <section className="payment-section" aria-labelledby="receipt-bill-heading">
-            <h3 id="receipt-bill-heading">Original bill</h3>
-            <FinanceDetails values={[
-                ...billChargeRows(detailBill),
-                ['Current outstanding balance', paymentPeso(paymentCents(detailBill.balance))],
-                ['Current bill status', <Status value={detailBill.status}/>],
-            ]}/>
-        </section>}
-        {module === 'payments' && <div className="receipt-block">
-            <h2>Spine &amp; Motion Physiotherapy</h2>
-            <p>Payment acknowledgement #{detail.id}</p>
-            <p className="muted">Internal payment acknowledgement; not a BIR tax invoice.</p>
-            <button className="btn" onClick={() => window.print()}>Print / save PDF</button>
+        {module === 'appointments' && detail.service_rate != null && <div className="listrow">
+            <span className="muted">Service rate</span><strong>{money(detail.service_rate)}</strong>
         </div>}
+        {module === 'appointments' && treatmentNoteAction(detail)}
         {module === 'expenses' && detail.has_receipt && <a className="btn outline"
             href={`/api/records/expenses/${detail.id}/receipt`} download>Download receipt</a>}
     </Modal>}{noteDialog && <TreatmentNoteDialog {...noteDialog} user={user} canEdit={canWriteTreatmentNotes} close={() => setNoteDialog(null)}

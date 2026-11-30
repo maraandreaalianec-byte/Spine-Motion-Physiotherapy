@@ -4,6 +4,10 @@ import { formatAccountRole, getUserInitials, profilePictureError } from '../fron
 
 assert.equal(getUserInitials('Alex Morgan'), 'AM');
 assert.equal(getUserInitials(' alex '), 'A');
+assert.equal(getUserInitials('  Maria   Andrea Santos '), 'MA');
+assert.equal(getUserInitials('Juan Dela Cruz'), 'JD');
+assert.equal(getUserInitials('Sharmaine Aura M. Lago'), 'SA');
+assert.equal(getUserInitials(null), '?');
 assert.equal(formatAccountRole('STAFF'), 'Staff');
 assert.equal(formatAccountRole('PATIENT'), 'Patient');
 assert.equal(formatAccountRole('OWNER'), 'Owner');

@@ -17,7 +17,6 @@ async function verify() {
     const dialog = page => page.getByRole('dialog');
     const click = (page, name) => dialog(page).getByRole('button', { name, exact: true }).click();
     const row = (page, id) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: '#' + id, exact: true }) });
-    let expectStaleRate = false;
 
     async function open() {
         const context = await browser.newContext({ baseURL: url.origin });
@@ -27,8 +26,7 @@ async function verify() {
         function expected(status, resource) {
             const path = new URL(resource || '/', url).pathname;
             return (status === 401 && path === '/api/me' && !authenticated)
-                || (status === 404 && path === '/favicon.ico')
-                || (status === 409 && path === '/api/records/bills' && expectStaleRate);
+                || (status === 404 && path === '/favicon.ico');
         }
         page.on('pageerror', error => errors.push(error.message));
         page.on('response', response => {
@@ -74,13 +72,25 @@ async function verify() {
         const owner = await login('owner', process.env.CLINIC_TEST_OWNER_PASSWORD);
         const { page } = owner;
         await page.goto('/services');
-        await page.getByRole('button', { name: /Add record/ }).click();
+        await page.getByRole('button', { name: /Add service/i }).click();
+        await dialog(page).getByRole('heading', { name: 'Service Information' }).waitFor();
+        await dialog(page).getByRole('heading', { name: 'Additional Details' }).waitFor();
         await dialog(page).locator('#name').fill(serviceName);
+        await dialog(page).locator('#rate').fill('1200.501');
+        assert.ok(await dialog(page).locator('#rate').evaluate(input => input.validity.patternMismatch));
         await dialog(page).locator('#rate').fill('1200.50');
-        await click(page, 'Save record');
+        await dialog(page).locator('#description').fill('Fictional sports injury rehabilitation.');
+        await click(page, 'Save Service');
         await dialog(page).waitFor({ state: 'detached' });
         const service = (await api(owner, '/records/services')).find(record => record.name === serviceName);
         assert.equal(service.rate, 1200.50);
+        assert.equal(service.description, 'Fictional sports injury rehabilitation.');
+        await row(page, service.id).getByRole('button', { name: 'Edit', exact: true }).click();
+        await dialog(page).getByRole('heading', { name: 'Edit Service' }).waitFor();
+        assert.equal(await dialog(page).locator('#name').inputValue(), serviceName);
+        assert.equal(Number(await dialog(page).locator('#rate').inputValue()), 1200.50);
+        await click(page, 'Cancel');
+        const alternate = await api(owner, '/records/services', 'POST', { name: 'Alternative Therapy ' + tag, rate: '850.00' });
 
         const policy = await api(owner, '/permissions/staff');
         await api(owner, '/permissions/staff', 'PUT', {
@@ -101,8 +111,11 @@ async function verify() {
         await patientPicker.click();
         await patientPicker.fill('Santos');
         await dialog(staff.page).getByRole('option').filter({ hasText: patientName }).click();
+        await dialog(staff.page).locator('#service_id').selectOption(String(alternate.id));
+        await dialog(staff.page).locator('output').getByText('\u20b1850.00').waitFor();
         await dialog(staff.page).locator('#service_id').selectOption({ label: serviceName });
         assert.equal(await dialog(staff.page).locator('#service_id').inputValue(), String(service.id));
+        await dialog(staff.page).locator('output').getByText('\u20b11,200.50').waitFor();
         await dialog(staff.page).locator('#visit_date').fill('2024-08-16');
         await dialog(staff.page).locator('#visit_time').selectOption('18:00');
         await dialog(staff.page).locator('#status').selectOption('Completed');
@@ -110,6 +123,7 @@ async function verify() {
         await dialog(staff.page).waitFor({ state: 'detached' });
         const visit = (await api(owner, '/records/appointments')).find(record => record.patient_id === registered.patient_id);
         assert.equal(visit.service_id, service.id);
+        assert.equal(visit.service_rate, 1200.50);
 
         await staff.page.goto('/bills');
         await staff.page.setViewportSize({ width: 390, height: 810 });
@@ -147,23 +161,18 @@ async function verify() {
         await click(staff.page, 'Save Bill');
         await dialog(staff.page).getByRole('heading', { name: 'Confirm Bill', exact: true }).waitFor();
 
-        await api(owner, '/records/services/' + service.id, 'PUT', { rate: '1300.75' });
-        expectStaleRate = true;
-        await click(staff.page, 'Confirm Bill');
-        await dialog(staff.page).getByText('The service or rate changed. Review the updated bill total before confirming.', { exact: true }).waitFor();
-        assert.equal(await source.inputValue(), internalNote);
-        await dialog(staff.page).getByRole('region', { name: 'Bill Summary' })
-            .getByText('\u20b11,200.50', { exact: true }).waitFor();
-        await click(staff.page, 'Save Bill');
-        await dialog(staff.page).getByRole('heading', { name: 'Confirm Bill', exact: true }).waitFor();
+        await row(page, service.id).getByRole('button', { name: 'Edit', exact: true }).click();
+        await dialog(page).locator('#rate').fill('1300.75');
+        await click(page, 'Save Service');
+        await page.getByRole('status').filter({ hasText: 'Service updated.' }).waitFor();
         await dialog(staff.page).getByRole('button', { name: 'Confirm Bill', exact: true })
             .evaluate(element => { element.click(); element.click(); });
         await staff.page.getByRole('status').filter({ hasText: 'Bill created successfully.' }).waitFor();
         const saved = (await api(owner, '/records/bills')).filter(bill => bill.appointment_id === visit.id);
         assert.equal(saved.length, 1);
         const [bill] = saved;
-        assert.equal(bill.amount, 1200.50);
-        assert.equal(bill.service_rate, 1300.75);
+        assert.equal(bill.amount, 1100.25);
+        assert.equal(bill.service_rate, 1200.50);
         await row(staff.page, bill.id).getByRole('button', { name: 'View', exact: true }).click();
         await dialog(staff.page).getByText(internalNote, { exact: true }).waitFor();
 
@@ -176,6 +185,7 @@ async function verify() {
         await patient.page.getByRole('button', { name: /Request appointment/i }).click();
         await dialog(patient.page).locator('#service_id').selectOption({ label: serviceName });
         assert.equal(await dialog(patient.page).locator('#service_id').inputValue(), String(service.id));
+        await dialog(patient.page).locator('output').getByText('\u20b11,300.75').waitFor();
         await click(patient.page, 'Cancel');
 
         await staff.page.goto('/payments');
@@ -183,10 +193,10 @@ async function verify() {
         await dialog(staff.page).getByRole('combobox', { name: /Bill \/ Patient/ }).fill('#' + bill.id);
         await dialog(staff.page).getByRole('option').filter({ hasText: patientName }).click();
         await dialog(staff.page).getByRole('region', { name: 'Bill Information' }).getByText(internalNote, { exact: true }).waitFor();
-        assert.equal(await summary(staff.page, 'Bill Information', 'Original Service Subtotal').textContent(), '\u20b11,300.75');
+        assert.equal(await summary(staff.page, 'Bill Information', 'Original Service Subtotal').textContent(), '\u20b11,200.50');
         await dialog(staff.page).getByLabel(/Payment Amount/).fill('300.25');
         await dialog(staff.page).getByLabel(/Payment Method/).selectOption('Cash');
-        assert.equal(await summary(staff.page, 'Payment Summary', 'Remaining Balance After Payment').textContent(), '\u20b1900.25');
+        assert.equal(await summary(staff.page, 'Payment Summary', 'Remaining Balance After Payment').textContent(), '\u20b1800.00');
         await click(staff.page, 'Save Payment');
         await dialog(staff.page).getByRole('heading', { name: 'Confirm Payment', exact: true }).waitFor();
         await click(staff.page, 'Confirm Payment');
@@ -213,13 +223,27 @@ async function verify() {
         assert.equal(ownerBill.amount, 1300.75);
         assert.equal(ownerBill.discount, 0);
 
+        await owner.page.goto('/services');
+        owner.page.once('dialog', dialog => dialog.accept());
+        await row(owner.page, service.id).getByRole('button', { name: 'Deactivate', exact: true }).click();
+        await owner.page.getByRole('status').getByText('Service deactivated.').waitFor();
+        await patient.page.goto('/appointments');
+        await patient.page.getByRole('button', { name: /Request appointment/i }).click();
+        await dialog(patient.page).locator('#service_id:enabled').waitFor();
+        assert.equal(await dialog(patient.page).locator(`#service_id option[value="${service.id}"]`).count(), 0);
+        await click(patient.page, 'Cancel');
+        await staff.page.goto('/appointments');
+        await row(staff.page, visit.id).getByRole('button', { name: 'Edit', exact: true }).click();
+        assert.equal(await dialog(staff.page).locator('#service_id').inputValue(), String(service.id));
+        await dialog(staff.page).locator('output').getByText('\u20b11,200.50').waitFor();
+
         await owner.page.goto('/reports');
         await owner.page.getByLabel('Report', { exact: true }).selectOption('billing');
         await owner.page.getByText('Gross service charges', { exact: true }).waitFor();
         await owner.page.getByText('Approved discounts', { exact: true }).waitFor();
         assert.deepEqual(errors, []);
         await api(owner, '/permissions/staff', 'PUT', policy);
-        console.log('PASS: Owner and Staff issued bills in Chrome. Dynamic service IDs, stale rates, patient privacy, receipts, and reports verified.');
+        console.log('PASS: Services form, dynamic booking rates, historical edit/deactivation behavior, owner/staff bills, patient privacy, payment receipts, and reports in Chrome.');
     } finally {
         await browser.close();
     }

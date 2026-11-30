@@ -84,7 +84,7 @@ async function verify() {
         await picker(page).fill('#00' + id);
         const choice = dialog(page).getByRole('option').filter({ hasText: new RegExp('#' + id + '(?![0-9])') });
         await choice.waitFor();
-        assert.match(await choice.textContent(), /June 14, 2024/);
+        assert.match(await choice.textContent(), /Jun 14, 2024/);
         await choice.click();
         await dialog(page).getByRole('region', { name: 'Bill Information' }).getByText(name, { exact: true }).waitFor();
     }
@@ -121,6 +121,7 @@ async function verify() {
         const patientId = (await api(patient.context, '/register', 'POST', { portal: 'patient', username: name, name,
             birth_date: '1999-01-01', mobile: '09170019101', password: testPassword, confirmPassword: testPassword,
             consent: true, condition_name: 'Fictional QA' })).patient_id;
+        patient.state.signedIn = true;
         const service = (await api(owner.context, '/records/services', 'POST', { name: 'QA Payment rate ' + tag, rate: '2500.50' })).id;
         async function makeBill(time) {
             const visit = await api(owner.context, '/records/appointments', 'POST', { patient_id: patientId, service_id: service,
@@ -215,7 +216,7 @@ async function verify() {
         const paid = historyRow(staff.page, primary);
         await paid.getByText('Paid', { exact: true }).waitFor();
         await paid.getByText(pesos + '0.00', { exact: true }).waitFor();
-        await paid.getByText('June 14, 2024', { exact: true }).waitFor();
+        await paid.getByText('Jun 14, 2024', { exact: true }).waitFor();
 
         await staff.page.goto('/payments');
         await start(staff.page);
@@ -249,13 +250,104 @@ async function verify() {
         await staff.page.getByLabel('Start date').fill('2025-11-28');
         await staff.page.getByLabel('End date').fill('2025-11-28');
         const gcash = staff.page.getByRole('row').filter({ hasText: 'QA-GCASH-' + tag });
-        await gcash.getByText('November 28, 2025', { exact: true }).waitFor();
+        await gcash.getByText('Nov 28, 2025', { exact: true }).waitFor();
         await gcash.getByRole('button', { name: 'Receipt details' }).click();
         await dialog(staff.page).getByText('Current bill status', { exact: true }).waitFor();
-        await dialog(staff.page).getByText('Paid', { exact: true }).waitFor();
+        await dialog(staff.page).getByRole('region', { name: 'Original bill' }).getByText('Paid', { exact: true }).waitFor();
+        const payment = primaryHistory.find(row => row.method === 'GCash');
+        const receiptNumber = 'Payment Acknowledgement #' + payment.id;
+        const historyReceipt = await staff.page.locator('.receipt-block').innerText();
+        const incomeBeforePrint = await api(owner.context, '/records/income');
+        const paymentsBeforePrint = await api(owner.context, paymentPath);
+        const income = incomeBeforePrint.find(row => row.payment_id === payment.id);
+        await owner.page.goto('/income');
+        await owner.page.getByRole('textbox', { name: 'Search records' }).fill(payment.reference_no);
+        const linked = historyRow(owner.page, income.id);
+        await linked.getByRole('cell', { name: 'Patient payment', exact: true }).waitFor();
+        await linked.getByRole('cell', { name: 'GCash', exact: true }).waitFor();
+        assert.equal(await linked.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
+        assert.equal(await linked.getByRole('button', { name: 'Delete', exact: true }).count(), 0);
+        await linked.getByRole('button', { name: 'View Receipt', exact: true }).click();
+        await dialog(owner.page).getByText(receiptNumber, { exact: true }).waitFor();
+        assert.equal(await owner.page.locator('.receipt-block').innerText(), historyReceipt);
+        await owner.page.evaluate(() => { window.qaPrintCalls = 0; window.print = () => { window.qaPrintCalls++; }; });
+        await button(owner.page, 'Print / save PDF').click();
+        assert.equal(await owner.page.evaluate(() => window.qaPrintCalls), 1);
+        const pdf = await owner.page.pdf({ format: 'A4', printBackground: true, path: process.env.CLINIC_TEST_RECEIPT_PDF });
+        assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+        await dialog(owner.page).locator('.formactions').getByRole('button', { name: 'Close', exact: true }).click();
+        await linked.getByRole('button', { name: 'View', exact: true }).click();
+        await dialog(owner.page).getByRole('heading', { name: 'Transaction Overview' }).waitFor();
+        await dialog(owner.page).getByText('Related Patient and Billing Information').waitFor();
+        await dialog(owner.page).getByText('Receipt number', { exact: true }).waitFor();
+        await button(owner.page, 'Print / save PDF').click();
+        await owner.page.waitForFunction(() => window.qaPrintCalls === 2);
+        assert.deepEqual(await api(owner.context, '/records/income'), incomeBeforePrint);
+        assert.deepEqual(await api(owner.context, paymentPath), paymentsBeforePrint);
+
+        await patient.page.goto('/bills');
+        await historyRow(patient.page, primary).getByRole('button', { name: 'View', exact: true }).click();
+        await dialog(patient.page).getByRole('region', { name: 'Payment Acknowledgements' }).locator('.listrow')
+            .filter({ hasText: '#' + payment.id + ' ·' }).getByRole('button', { name: 'View Receipt' }).click();
+        await dialog(patient.page).getByText(receiptNumber, { exact: true }).waitFor();
+        assert.equal(await dialog(patient.page).getByText('Recorded by', { exact: true }).count(), 0);
+
+        await owner.page.goto('/income');
+        await owner.page.getByRole('button', { name: /Record income/i }).click();
+        await dialog(owner.page).getByRole('heading', { name: 'Income Information' }).waitFor();
+        const manualName = 'Fictional workshop income ' + tag;
+        await dialog(owner.page).getByLabel(/Description/).fill(manualName);
+        await dialog(owner.page).getByLabel(/Amount \(PHP\)/).fill('0.00');
+        await dialog(owner.page).getByLabel(/Income Date/).fill('2025-11-28');
+        await dialog(owner.page).getByLabel(/Income Source/).fill('Workshop');
+        await button(owner.page, 'Save Income').click();
+        await dialog(owner.page).getByRole('alert').getByText(/greater than zero/).waitFor();
+        await dialog(owner.page).getByLabel(/Amount \(PHP\)/).fill('125.25');
+        await button(owner.page, 'Save Income').evaluate(element => { element.click(); element.click(); });
+        await owner.page.getByRole('status').filter({ hasText: 'Income recorded successfully.' }).waitFor();
+        const manualRows = (await api(owner.context, '/records/income')).filter(row => row.description === manualName);
+        assert.equal(manualRows.length, 1);
+        const [manual] = manualRows;
+        const manualRow = historyRow(owner.page, manual.id);
+        await manualRow.getByRole('button', { name: 'View', exact: true }).click();
+        await dialog(owner.page).getByText('No payment receipt is associated with this income record.', { exact: true }).waitFor();
+        assert.equal(await dialog(owner.page).getByText('Bill ID', { exact: true }).count(), 0);
+        await dialog(owner.page).getByRole('button', { name: 'Close', exact: true }).click();
+        await manualRow.getByRole('button', { name: 'Edit', exact: true }).click();
+        await dialog(owner.page).getByRole('heading', { name: 'Edit Income' }).waitFor();
+        await dialog(owner.page).getByLabel(/Amount \(PHP\)/).fill('125.50');
+        await button(owner.page, 'Save Income').click();
+        await owner.page.getByRole('status').filter({ hasText: 'Income updated successfully.' }).waitFor();
+
+        const inPeriod = list => list.filter(row => row.transaction_date === '2025-11-28');
+        const cents = list => list.reduce((total, row) => total + Math.round(row.amount * 100), 0);
+        const expectedIncome = cents(inPeriod(incomeBeforePrint)) + 12550;
+        const expectedExpenses = cents(inPeriod(await api(owner.context, '/records/expenses')));
+        const fmt = value => new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(value / 100);
+        await owner.page.goto('/reports');
+        await owner.page.getByLabel('From', { exact: true }).fill('2025-11-28');
+        await owner.page.getByLabel('To', { exact: true }).fill('2025-11-28');
+        const net = owner.page.getByRole('row').filter({ has: owner.page.getByRole('cell', { name: 'Net income', exact: true }) });
+        await net.getByRole('cell', { name: fmt(expectedIncome - expectedExpenses), exact: true }).waitFor();
+        await owner.page.getByLabel('Report', { exact: true }).selectOption('income');
+        await owner.page.getByLabel('Group by').selectOption('day');
+        await owner.page.getByRole('row').filter({ hasText: 'Nov 28, 2025' })
+            .getByRole('cell', { name: fmt(expectedIncome), exact: true }).waitFor();
+        const downloadEvent = owner.page.waitForEvent('download');
+        await owner.page.getByRole('button', { name: 'Export Excel' }).click();
+        const download = await downloadEvent;
+        assert.equal(download.suggestedFilename(), 'spine-income-2025-11-28-2025-11-28.xlsx');
+        if (process.env.CLINIC_TEST_INCOME_XLSX) await download.saveAs(process.env.CLINIC_TEST_INCOME_XLSX);
+
+        await owner.page.goto('/income');
+        owner.page.once('dialog', dialog => dialog.accept());
+        await historyRow(owner.page, manual.id).getByRole('button', { name: 'Delete', exact: true }).click();
+        await historyRow(owner.page, manual.id).waitFor({ state: 'detached' });
+        await owner.page.reload();
+        await linked.getByRole('button', { name: 'View Receipt', exact: true }).waitFor();
         assert.deepEqual(errors, []);
         await api(owner.context, '/permissions/staff', 'PUT', policy);
-        console.log('PASS: Chrome Owner and Staff conditional references, four methods, double-click safety, balance recalculation, and payment history.');
+        console.log('PASS: Chrome payment methods and balances, shared Income/Payment History/Patient receipts, print and PDF, manual income lifecycle, report totals, and Excel export.');
     } finally {
         await browser.close();
     }

@@ -61,9 +61,13 @@ def verify():
         call(owner, '/permissions/staff', 'PUT', policy)
         original_income = call(owner, '/records/income')
         service = call(owner, '/records/services', 'POST', dict(name=service_name, rate='1500.50'))['id']
+        call(owner, '/records/services', 'POST', dict(name='  '+service_name.swapcase()+'  ', rate='0'), expected=409)
+        for invalid in ('-1', '15.999', '1e2', 'PHP 600'):
+            call(owner, '/records/services', 'POST', dict(name='Invalid rate '+tag, rate=invalid), expected=400)
         assert any(row['id'] == service for row in call(patient_portal, '/records/services'))
         assert any(row['id'] == service for row in call(staff, '/records/services'))
         call(staff, f'/records/services/{service}', 'PUT', dict(rate='75'), expected=403)
+        call(patient_portal, f'/records/services/{service}', 'PUT', dict(rate='75'), expected=403)
         requested_day = day + timedelta(days=117)
         if requested_day.weekday() == 6:
             requested_day += timedelta(days=1)
@@ -73,6 +77,8 @@ def verify():
         assert patient_visit not in [visit['id'] for visit in call(staff, choices)]
         call(staff, f'/records/appointments/{patient_visit}', 'PUT', dict(status='Scheduled'))
         call(staff, f'/records/appointments/{patient_visit}', 'PUT', dict(status='Completed'))
+        call(staff, f'/records/appointments/{patient_visit}', 'PUT', dict(status='Completed'))
+        assert all(bill['appointment_id'] != patient_visit for bill in call(owner, bills)), 'Issuance requires confirmation'
         quote = call(staff, f'{choices}/{patient_visit}')
         assert quote['service_id'] == service and quote['service_name'] == service_name
         assert quote['service_rate'] == 1500.50 and quote['patient_id'] == pid
@@ -114,38 +120,38 @@ def verify():
         renamed = service_name + ' Updated'
         call(owner, f'/records/services/{service}', 'PUT', dict(rate='1600.50', name=renamed))
         assert make_bill(staff, visit_others, expected=409,
-            expected_service_rate='1500.50', expected_service_id=service)['field'] == 'service_rate'
+            expected_service_rate='1600.50', expected_service_id=service)['field'] == 'service_rate'
         after_rate_change = get_bill(staff, standard)
         assert (after_rate_change['amount'], after_rate_change['service_rate'], after_rate_change['service_name']) == (1500.50, 1500.50, service_name)
         fresh = call(staff, f'{choices}/{visit_others}')
-        assert (fresh['service_rate'], fresh['service_name']) == (1600.50, renamed)
+        assert (fresh['service_rate'], fresh['service_name']) == (1500.50, service_name)
         others = make_bill(staff, visit_others, discount='100.25', discount_type='Others',
-            discount_source='  QA approved promotion  ', expected_service_rate='1600.50')['id']
+            discount_source='  QA approved promotion  ', expected_service_rate='1500.50')['id']
         result = get_bill(owner, others)
         assert (result['service_subtotal'], result['discount_source'], result['amount'], result['balance']) == (
-            1600.50, 'QA approved promotion', 1500.25, 1500.25)
+            1500.50, 'QA approved promotion', 1400.25, 1400.25)
         assert get_bill(patient_portal, others)['discount_type'] == 'Others'
         assert all('discount_source' not in bill for bill in call(patient_portal, bills))
         assert all(bill['id'] != others for bill in call(stranger, bills))
-        call(owner, f'/records/services/{service}', 'DELETE', expected=409)
 
         first = call(staff, '/records/payments', 'POST', dict(bill_id=others, amount='500.25',
             payment_date=day.isoformat(), method='Cash'))
-        assert first['bill']['balance'] == 1000 and first['bill']['payment_status'] == 'Partially paid'
-        second = call(owner, '/records/payments', 'POST', dict(bill_id=others, amount='1000',
+        assert first['bill']['balance'] == 900 and first['bill']['payment_status'] == 'Partially paid'
+        second = call(owner, '/records/payments', 'POST', dict(bill_id=others, amount='900',
             payment_date=day.isoformat(), method='PayPal', reference_no='QA-BILL-PAYPAL-' + tag))
         assert second['bill']['status'] == 'Paid' and second['bill']['balance'] == 0
         
         income = [row for row in call(owner, '/records/income') if row['payment_id'] in {first['id'], second['id']}]
-        assert len(income) == 2 and sum(row['amount'] for row in income) == 1500.25
+        assert len(income) == 2 and sum(row['amount'] for row in income) == 1400.25
         call(owner, f'/records/services/{service}', 'PUT', dict(name=renamed + ' Again', rate='1700.00'))
-        assert get_bill(owner, others)['service_rate'] == 1600.50
+        assert get_bill(owner, others)['service_rate'] == 1500.50
         income_after_update = [row for row in call(owner, '/records/income') if row['payment_id'] in {first['id'], second['id']}]
         assert income_after_update == income
-        assert all(row['service_name'] == renamed for row in income)
+        assert all(row['service_name'] == service_name for row in income)
         assert len([row for row in call(patient_portal, '/records/payments') if row['bill_id'] == others]) == 2
 
         concurrent = appointment('2024-08-09', '18:00')
+        assert call(owner, f'{choices}/{concurrent}')['service_rate'] == 1700
         def issue_bill(_):
             session = login('owner', password)
             try:
@@ -156,7 +162,15 @@ def verify():
         with ThreadPoolExecutor(max_workers=2) as executor:
             outcomes = list(executor.map(issue_bill, (1, 2)))
         assert sum(value is not None for value in outcomes) == 1
-        print('PASS: service IDs, staff and patient permissions, optional and classified discounts, rate snapshots, and linked payments.')
+        call(owner, f'/records/services/{service}', 'DELETE')
+        call(owner, f'/records/services/{service}', 'DELETE')
+        assert all(row['id'] != service for row in call(patient_portal, '/records/services'))
+        assert any(row['id'] == service and not row['active'] for row in call(owner, '/records/services'))
+        call(owner, '/records/appointments', 'POST', dict(patient_id=pid, service_id=service,
+            visit_date='2024-08-09', visit_time='18:30', visit_type='In clinic', status='Scheduled'), expected=400)
+        assert any(row['id'] == patient_visit and row['service_rate'] == 1500.50 for row in call(patient_portal, '/records/appointments'))
+        assert get_bill(patient_portal, standard)['service_name'] == service_name
+        print('PASS: service validation and deactivation, appointment snapshots, concurrent bill issuance, discounts, partial/full payments, and income.')
     finally:
         call(owner, '/permissions/staff', 'PUT', original)
 

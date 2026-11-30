@@ -15,6 +15,7 @@ import org.springframework.security.web.context.HttpSessionSecurityContextReposi
 import org.springframework.web.server.ResponseStatusException;
 
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.time.LocalDate;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ClinicAppointmentTest {
     private static final String ACTOR_QUERY =
         "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
-    private static final String SERVICE_QUERY = "SELECT id,name FROM services WHERE id=?";
+    private static final String SERVICE_QUERY = "SELECT id,name,rate FROM services WHERE id=? AND active AND rate BETWEEN 0 AND 999999999999.99 FOR SHARE";
 
     @Test
     void authorizedStaffCreatesAppointmentWithAnExistingServiceId() throws Exception {
@@ -44,6 +45,8 @@ class ClinicAppointmentTest {
         assertEquals(101L, result.get("id"));
         assertTrue(database.preparedSql.contains("\"service_id\""));
         assertEquals(42L, database.preparedValues.get(2));
+        assertTrue(database.preparedSql.contains("\"service_rate\""));
+        assertTrue(database.preparedValues.containsValue(new BigDecimal("800.00")));
     }
 
     @Test
@@ -304,7 +307,20 @@ class ClinicAppointmentTest {
         assertTrue(database.updateCalls.stream().anyMatch(call ->
             call.sql.startsWith("UPDATE \"appointments\" SET \"service_id\"=?")
                 && Long.valueOf(43L).equals(call.arguments[0])
-                && Long.valueOf(100L).equals(call.arguments[1])));
+                && "Scoliosis Therapy".equals(call.arguments[1])
+                && new BigDecimal("1000.00").equals(call.arguments[2])
+                && Long.valueOf(100L).equals(call.arguments[3])));
+    }
+
+    @Test
+    void staleAppointmentQuoteCannotCreateAnAppointment() throws Exception {
+        var database = new AppointmentJdbcTemplate("STAFF", "edit");
+        var input = new LinkedHashMap<>(appointment("42"));
+        input.put("expected_service_rate", "700.00");
+        var error = assertThrows(ResponseStatusException.class,
+            () -> api(database).create("appointments", input, request(database)));
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        assertEquals(0, database.preparedInsertCount);
     }
 
     @Test
@@ -617,8 +633,8 @@ class ClinicAppointmentTest {
             }
             if (SERVICE_QUERY.equals(sql)) {
                 long requestedId = Long.parseLong(String.valueOf(Objects.requireNonNull(args)[0]));
-                if (requestedId == 42L) return List.of(Map.of("id", 42L, "name", serviceName));
-                if (requestedId == 43L) return List.of(Map.of("id", 43L, "name", scoliosisServiceName));
+                if (requestedId == 42L) return List.of(Map.of("id", 42L, "name", serviceName, "rate", new BigDecimal("800.00")));
+                if (requestedId == 43L) return List.of(Map.of("id", 43L, "name", scoliosisServiceName, "rate", new BigDecimal("1000.00")));
                 return List.of();
             }
             throw new AssertionError("Unexpected test query: " + sql);

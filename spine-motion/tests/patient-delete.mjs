@@ -6,7 +6,7 @@ const recordsSource = await readFile(new URL('../frontend/src/pages/Records.jsx'
 assert.match(recordsSource, /confirmDeletion = module === 'patients' \|\| module === 'appointments'/);
 assert.match(recordsSource, /deletable = confirmDeletion\s*\? !patient && canView\(user, module\)/);
 assert.match(recordsSource, /module === 'patients' && !patient \? <Link className="btn outline".*?Profile/s);
-assert.match(recordsSource, />Edit<\/button>}\s*{patient && module === 'appointments'[\s\S]*?Cancel Appointment<\/button>}\s*{deletable && <button[^\n]*>Delete<\/button>}/);
+assert.match(recordsSource, />Edit<\/button>}\s*{patient && module === 'appointments'[\s\S]*?Cancel Appointment<\/button>}\s*{deletable && \(module !== 'income' \|\| !r\.payment_id\) && <button[^\n]*>Delete<\/button>}/);
 const confirmation = recordsSource.slice(recordsSource.indexOf('{deleteTarget && <Modal'), recordsSource.indexOf('{form && <Modal'));
 for (const label of ['Confirm patient deletion', 'Confirm patient archival', 'Confirm appointment deletion', 'Patient ID:', 'Full name:',
     'Appointment ID:', 'Patient:', 'Service:', 'Date:', 'Time:', 'Yes, continue', 'Yes, archive', 'Yes, delete']) {
@@ -104,7 +104,7 @@ const apiSource = await readFile(
 assert.match(apiSource, /if \("patients"\.equals\(t\) \|\| "appointments"\.equals\(t\)\) \{\s*if \(patient\(a\)\) throw denied\(\);\s*access\(t, a, false\);/);
 assert.match(apiSource, /SELECT COUNT\(\*\) FROM messages WHERE patient_id=\?[\s\S]*?return "archive";/);
 assert.match(apiSource, /expectedAction != null && !action\.equals\(expectedAction\)/);
-assert.match(apiSource, /WHERE archived_at IS NULL ORDER BY id DESC/);
+assert.match(apiSource, /WHERE p\.archived_at IS NULL ORDER BY p\.id DESC/);
 assert.match(apiSource, /UPDATE patients SET archived_at=CURRENT_TIMESTAMP WHERE id=\? AND archived_at IS NULL/);
 assert.match(apiSource, /log\(actor, "ARCHIVE", "patients", patientId/);
 assert.match(apiSource, /DELETE FROM users WHERE id=\? AND patient_id=\? AND role='PATIENT'/);

@@ -135,6 +135,32 @@ def verify():
         assert not any(p['bill_id'] == main for p in call(other_pat, payments))
         ledger = [row for row in call(owner, '/records/income') if row['payment_id'] in [p['id'] for p in history]]
         assert len(ledger) == 4 and sum(row['amount'] for row in ledger) == 2500.50
+        assert all(row['source'] == 'Patient payment' and row['patient_name'] == name for row in ledger)
+        gcash_income = next(row for row in ledger if row['payment_id'] == second['id'])
+        assert (gcash_income['payment_method'], gcash_income['reference_no'], gcash_income['bill_id']) == ('GCash', '000QA-GCASH-1001', main)
+        income_path = '/records/income/' + str(gcash_income['id'])
+        assert call(owner, income_path) == gcash_income
+        call(owner, income_path, 'PUT', dict(amount='99'), expected=400)
+        call(owner, income_path, 'DELETE', expected=400)
+        call(pat, income_path, expected=403)
+        receipt_path = f"{payments}/{second['id']}/receipt"
+        receipt = call(staff, receipt_path)
+        assert receipt['payment']['recorded_by'] == 'owner'
+        assert call(owner, f"{payments}/{first_result['id']}/receipt")['payment']['recorded_by'] == staff_username
+        assert receipt['payment']['receipt_number'] == second['id'] and receipt['payment']['amount'] == 500.25
+        assert receipt['bill']['balance'] == 0 and receipt['bill']['paid'] == 2500.50
+        assert call(staff, receipt_path) == receipt
+        assert 'recorded_by' not in call(pat, receipt_path)['payment']
+        call(other_pat, receipt_path, expected=404)
+        assert call(pat, f'/records/bills/{main}/payments') == history
+        assert call(other_pat, f'/records/bills/{main}/payments') == []
+        assert call(owner, income_path) == gcash_income
+        call(owner, '/permissions/staff', 'PUT', dict(original, payments='none', bills='view', income='view'))
+        limited = call(staff, income_path)
+        assert limited['amount'] == 500.25 and limited['payment_method'] == 'GCash'
+        assert all(field not in limited for field in ('bill_id', 'patient_id', 'patient_name', 'reference_no'))
+        call(staff, receipt_path, expected=403)
+        call(owner, '/permissions/staff', 'PUT', dict(original, payments='edit', bills='view'))
 
         def compete(request):
             session = login('owner', owner_password)
@@ -185,7 +211,10 @@ def verify():
         submit(staff, payload(rollback), expected=403)
         call(staff, options, expected=403)
         assert any(p['id'] == last['id'] for p in call(staff, payments))
-        print('PASS: full and partial payments, exact balances, method references, replay, concurrent duplicates, rollback, history, and permissions.')
+        call(owner, f'/records/patients/{pid}', 'PUT', dict(name='Renamed QA Patient ' + tag))
+        assert call(owner, receipt_path)['payment']['patient_name'] == name
+        assert call(owner, income_path)['patient_name'] == name
+        print('PASS: partial/full payments, exact ledger, shared receipts, protected income, privacy, historical names, replay, concurrency, and rollback.')
     finally:
         call(owner, '/permissions/staff', 'PUT', original)
 

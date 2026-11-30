@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useData, Heading, Modal, Stat, Status } from '../components/Common';
 import MeetingLink from '../components/MeetingLink';
 import { PatientTreatmentSummaries } from './TreatmentNotes';
-import { money, today } from '../services/api';
+import { today } from '../services/api';
+import { sumCents } from '../services/financialReport';
+import { paymentPeso } from '../services/paymentForm';
 import { appointmentDateValue, formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
 import { formatDateOnly, formatLocalDateTime } from '../services/dateTimeFormatting';
 import { canView, canWrite, canViewReports } from '../services/permissions';
@@ -19,6 +21,11 @@ export default function Dashboard({ user }) {
     const { data, error, loading, refresh, syncNow, syncError } = useData(paths, patient && allowed('appointments')
         ? { key: '/records/appointments', endpoint: '/appointments/sync' }
         : undefined);
+    useEffect(() => {
+        if (patient) return undefined;
+        window.addEventListener('focus', refresh);
+        return () => window.removeEventListener('focus', refresh);
+    }, [patient, refresh]);
     const get = module => data['/records/' + module] || [];
     const [period, setPeriod] = useState('month');
     const [appointmentId, setAppointmentId] = useState(null);
@@ -30,9 +37,8 @@ export default function Dashboard({ user }) {
     const inRange = row => period === 'today'
         ? String(row.transaction_date) === date
         : String(row.transaction_date).startsWith(date.slice(0, 7));
-    const sum = (rows, key = 'amount') => rows.reduce((total, row) => total + Number(row[key] || 0), 0);
-    const income = sum(get('income').filter(inRange));
-    const expenses = sum(get('expenses').filter(inRange));
+    const income = sumCents(get('income').filter(inRange));
+    const expenses = sumCents(get('expenses').filter(inRange));
     const unpaid = bills.filter(row => Number(row.balance) > 0);
     const visits = appointments.filter(row => appointmentDateValue(row.visit_date) === date);
     const unbilled = appointments.filter(row => row.status === 'Completed'
@@ -67,7 +73,7 @@ export default function Dashboard({ user }) {
                         <Stat label="Completed today" value={visits.filter(x => x.status === 'Completed').length}/>
                     </>}
                 </>}
-                {allowed('bills') && <Stat label="Outstanding balance" value={money(sum(unpaid, 'balance'))} note={`${unpaid.length} bills`}/>}
+                {allowed('bills') && <Stat label="Outstanding balance" value={paymentPeso(sumCents(unpaid, 'balance'))} note={`${unpaid.length} bills`}/>}
             </div>
             {financial && <>
                 <div className="pagehead">
@@ -78,9 +84,9 @@ export default function Dashboard({ user }) {
                     </select>
                 </div>
                 <div className="stats">
-                    {allowed('income') && <Stat label="Total income" value={money(income)}/>}
-                    {allowed('expenses') && <Stat label="Total expenses" value={money(expenses)}/>}
-                    {bothFinancial && <Stat label="Net income" value={money(income - expenses)}/>}
+                    {allowed('income') && <Stat label="Total income" value={paymentPeso(income)}/>}
+                    {allowed('expenses') && <Stat label="Total expenses" value={paymentPeso(expenses)}/>}
+                    {bothFinancial && <Stat label="Net income" value={paymentPeso(income - expenses)}/>}
                 </div>
             </>}
             <div className="grid2">
@@ -142,9 +148,9 @@ export default function Dashboard({ user }) {
                 <h2>Income vs expenses</h2>
                 <div className="bars">
                     {[['Income', income], ['Expenses', expenses]].map(([label, value]) => <div className="barline" key={label}>
-                        <div className="pagehead"><span>{label}</span><b>{money(value)}</b></div>
+                        <div className="pagehead"><span>{label}</span><b>{paymentPeso(value)}</b></div>
                         <div className={'bar ' + (label === 'Income' ? 'primary' : '')}>
-                            <span style={{ width: 100 * value / Math.max(income, expenses, 1) + '%' }}/>
+                            <span style={{ width: 100 * Number(value) / Math.max(Number(income), Number(expenses), 1) + '%' }}/>
                         </div>
                     </div>)}
                 </div>

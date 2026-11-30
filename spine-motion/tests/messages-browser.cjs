@@ -17,7 +17,7 @@ async function verify() {
     const bubble = (page, message) => page.locator('[data-message-id]').filter({
         has: page.locator('.bubble').filter({ hasText: message }),
     });
-    const picker = page => page.getByRole('combobox', { name: 'Patient Name' });
+    const picker = page => page.getByRole('combobox', { name: 'Search patients' });
     const conversation = (page, name = patientName) => page.locator('.message-thread-select').filter({ hasText: name });
 
     async function open() {
@@ -25,10 +25,12 @@ async function verify() {
         const page = await context.newPage();
         page.setDefaultTimeout(15000);
         let authenticated = false;
+        let fixtureSendFailure = false;
         function expected(status, resource) {
             const pathname = new URL(resource || '/', url).pathname;
             return (status === 401 && pathname === '/api/me' && !authenticated)
-                || (status === 404 && pathname === '/favicon.ico');
+                || (status === 404 && pathname === '/favicon.ico')
+                || (fixtureSendFailure && status === 503 && pathname === '/api/records/messages');
         }
         page.on('pageerror', error => errors.push(error.message));
         page.on('response', response => {
@@ -41,7 +43,7 @@ async function verify() {
             const status = Number(message.text().match(/^Failed to load resource: .*status of (\d+)/)?.[1]);
             if (!expected(status, message.location().url)) errors.push(message.text() + ' ' + message.location().url);
         });
-        return { context, page, signedIn: () => { authenticated = true; } };
+        return { context, page, signedIn: () => { authenticated = true; }, expectSendFailure: value => { fixtureSendFailure = value; } };
     }
 
     async function api(context, path, method = 'GET', body) {
@@ -108,6 +110,53 @@ async function verify() {
         return message;
     }
 
+    async function uploadPhoto({ context }, role, color, format = 'png') {
+        const profile = await context.newPage();
+        try {
+            await profile.goto(role === 'PATIENT' ? '/patients' : '/profile');
+            const mimeType = 'image/' + format;
+            const picture = await profile.evaluate(({ color, mimeType }) => {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 48;
+                const brush = canvas.getContext('2d');
+                brush.fillStyle = color;
+                brush.fillRect(0, 0, 48, 48);
+                return canvas.toDataURL(mimeType).split(',')[1];
+            }, { color, mimeType });
+            await profile.getByLabel('Choose profile picture').setInputFiles({
+                name: 'fictional-profile.' + format, mimeType, buffer: Buffer.from(picture, 'base64'),
+            });
+            await profile.getByRole('button', { name: 'Save Picture' }).click();
+            await profile.getByText('Profile picture updated.', { exact: true }).waitFor();
+            const account = await api(context, '/me');
+            await avatar(profile.locator('.sidefoot-profile'), '/api/profile-picture?');
+            await avatar(profile.locator('.staff-profile-picture-card'), '/api/profile-picture?');
+            return account;
+        } finally {
+            await profile.close();
+        }
+    }
+
+    async function avatar(container, path) {
+        const photo = container.locator(`.user-avatar img[src^="${path}"]`);
+        await photo.waitFor();
+        assert.equal(await photo.evaluate(async image => { await image.decode(); return image.naturalWidth > 0; }), true);
+        return photo.getAttribute('src');
+    }
+
+    async function geometry(page) {
+        return page.locator('.conversation > .card, .message-heading, .message-composer').evaluateAll(elements =>
+            elements.map(element => {
+                const { x, y, width, height } = element.getBoundingClientRect();
+                return [x, y, width, height];
+            }));
+    }
+
+    async function atBottom(page) {
+        return page.locator('.thread').evaluate(element =>
+            element.scrollHeight - element.scrollTop - element.clientHeight <= 2);
+    }
+
     async function roleAppearance(page, message, outgoing, background) {
         const row = bubble(page, message.message);
         const role = message.sender_role.charAt(0) + message.sender_role.slice(1).toLowerCase();
@@ -154,24 +203,143 @@ async function verify() {
         const patient = await register(patientName, '09170014610');
         const otherName = 'Fictional QA Lim ' + tag;
         const other = await register(otherName, '09170014611');
+        const staffAccount = await uploadPhoto(staff, 'STAFF', '#123456', 'webp');
+        const ownerAccount = await uploadPhoto(owner, 'OWNER', '#654321');
+        const patientAccount = await uploadPhoto(patient, 'PATIENT', '#345678', 'jpeg');
+        const otherAccount = await uploadPhoto(other, 'PATIENT', '#876543');
+        const pathFor = account => '/api/profile-pictures/' + account.id + '?';
 
-        await recipient(staff.page);
+        const csrf = (await (await patient.context.request.get('/api/csrf')).json()).token;
+        const invalidPhoto = await patient.context.request.put('/api/profile-picture', {
+            headers: { 'X-CSRF-TOKEN': csrf },
+            multipart: { picture: { name: 'fake.png', mimeType: 'image/png', buffer: Buffer.from('<svg></svg>') } },
+        });
+        assert.equal(invalidPhoto.status(), 400);
+        assert.equal((await api(patient.context, '/me')).profile_picture_updated_at, patientAccount.profile_picture_updated_at);
+
+        const denied = await patient.context.request.get(pathFor(otherAccount));
+        assert.equal(denied.status(), 404);
+        assert.equal((await patient.context.request.get(pathFor(staffAccount))).status(), 404);
+        const anonymous = await browser.newContext({ baseURL: url.origin });
+        const anonymousImage = await anonymous.request.get(pathFor(patientAccount));
+        assert.ok([401, 403].includes(anonymousImage.status()));
+        await anonymous.close();
+
+        await staff.page.bringToFront();
+        await staff.page.getByRole('heading', { name: 'Select a conversation' }).waitFor();
+        assert.equal(await staff.page.getByRole('button', { name: 'Send', exact: true }).isEnabled(), false);
+        assert.equal(await staff.page.getByText('Patient Name', { exact: true }).count(), 0);
+        const initialLayout = await geometry(staff.page);
+        await picker(staff.page).click();
+        await picker(staff.page).fill('sAN');
+        await avatar(staff.page.getByRole('option').filter({ hasText: patientName }), pathFor(patientAccount));
+        await staff.page.getByRole('option').filter({ hasText: patientName }).click();
+        await staff.page.getByRole('heading', { name: 'Start a conversation' }).waitFor();
+        assert.deepEqual(await geometry(staff.page), initialLayout);
+        const firstPatientPhoto = await avatar(staff.page.locator('.message-heading'), pathFor(patientAccount));
+
         await send(staff.page, 'QA staff message');
         const staffMessage = await messageRecord(staff.context, patient.id, 'QA staff message');
-        await roleAppearance(staff.page, staffMessage, true, 'rgb(220, 231, 211)');
+        assert.equal(staffMessage.sender_id, staffAccount.id);
+        assert.equal(staffMessage.sender_profile_picture_updated_at, staffAccount.profile_picture_updated_at);
+        await roleAppearance(staff.page, staffMessage, true, 'rgb(229, 239, 223)');
+        const firstStaffPhoto = await avatar(bubble(staff.page, staffMessage.message), pathFor(staffAccount));
+        await avatar(conversation(staff.page), pathFor(patientAccount));
         const originalId = await bubble(staff.page, 'QA staff message').getAttribute('data-message-id');
         const originalTime = await bubble(staff.page, 'QA staff message').locator('.message-timestamp').first().textContent();
         await patient.page.bringToFront();
         await patient.page.goto('/messages');
         await bubble(patient.page, 'QA staff message').waitFor();
-        await roleAppearance(patient.page, staffMessage, false, 'rgb(220, 231, 211)');
+        await avatar(patient.page.locator('.message-heading'), '/favicon.png');
+        await avatar(bubble(patient.page, staffMessage.message), pathFor(staffAccount));
+        await roleAppearance(patient.page, staffMessage, false, 'rgb(255, 255, 255)');
+        const allowed = await patient.context.request.get(pathFor(staffAccount));
+        assert.equal(allowed.status(), 200);
+        assert.equal(allowed.headers()['content-type'], 'image/webp');
+        assert.match(allowed.headers()['cache-control'], /no-store/);
         await send(patient.page, 'QA patient reply');
         const patientMessage = await messageRecord(patient.context, null, 'QA patient reply');
-        await roleAppearance(patient.page, patientMessage, true, 'rgb(240, 242, 238)');
+        await roleAppearance(patient.page, patientMessage, true, 'rgb(229, 239, 223)');
+
+        await uploadPhoto(patient, 'PATIENT', '#111111');
+        await staff.page.bringToFront();
+        await staff.page.waitForFunction(url => document.querySelector('.message-heading .user-avatar img')?.getAttribute('src') !== url, firstPatientPhoto);
+        const currentPatientPhoto = await avatar(conversation(staff.page), pathFor(patientAccount));
+        assert.notEqual(currentPatientPhoto, firstPatientPhoto);
+        assert.equal(await avatar(staff.page.locator('.message-heading'), pathFor(patientAccount)), currentPatientPhoto);
+        assert.equal(await avatar(bubble(staff.page, patientMessage.message), pathFor(patientAccount)), currentPatientPhoto);
+        await uploadPhoto(staff, 'STAFF', '#222222');
+        await patient.page.bringToFront();
+        await patient.page.waitForFunction(({ id, old }) =>
+            document.querySelector(`[data-message-id="${id}"] .user-avatar img`)?.getAttribute('src') !== old,
+        { id: staffMessage.id, old: firstStaffPhoto });
+        assert.notEqual(await avatar(bubble(patient.page, staffMessage.message), pathFor(staffAccount)), firstStaffPhoto);
+
+        const ownThread = await api(patient.context, '/messages/workspace');
+        assert.deepEqual((await api(patient.context, '/messages/workspace?patient_id=' + other.id)).messages, ownThread.messages);
+        await owner.page.goto('/users');
+        await avatar(owner.page.locator('tr').filter({ hasText: 'Fictional Messaging Staff' }), pathFor(staffAccount));
+        await owner.page.goto('/patients');
+        const record = owner.page.locator('tr').filter({ hasText: patientName });
+        await avatar(record, pathFor(patientAccount));
+        await record.getByRole('link', { name: 'Profile', exact: true }).click();
+        await avatar(owner.page.locator('h1'), pathFor(patientAccount));
+        await owner.page.goto('/messages');
+
+        for (let i = 0; i < 12; i++) {
+            await api(owner.context, '/records/messages', 'POST', { patient_id: other.id, message: `QA layout test ${i} — ${'x'.repeat(320)}` });
+        }
+        await recipient(staff.page, otherName, 'lim');
+        await bubble(staff.page, 'QA layout test 11').waitFor();
+        assert.deepEqual(await geometry(staff.page), initialLayout);
+        assert.ok(await atBottom(staff.page));
+        assert.ok(await staff.page.locator('.thread').evaluate(element => element.scrollWidth === element.clientWidth));
+        await staff.page.locator('.thread').evaluate(element => { element.scrollTop = 0; });
+        const draft = staff.page.getByRole('textbox', { name: 'Message', exact: true });
+        await draft.fill('QA draft preserved');
+        await api(owner.context, '/records/messages', 'POST', { patient_id: other.id, message: 'QA automatic refresh while reading' });
+        await bubble(staff.page, 'QA automatic refresh while reading').waitFor();
+        assert.equal(await staff.page.locator('.thread').evaluate(element => element.scrollTop), 0);
+        assert.equal(await draft.inputValue(), 'QA draft preserved');
+        await staff.page.getByRole('button', { name: 'Refresh messages' }).click();
+        await staff.page.getByRole('button', { name: 'Refresh messages' }).waitFor();
+        assert.deepEqual(await geometry(staff.page), initialLayout);
+        assert.equal(await draft.inputValue(), 'QA draft preserved');
+        const messageRoute = '**/api/records/messages';
+        let unblockRequest;
+        const pausedRequest = new Promise(resolve => { unblockRequest = resolve; });
+        let submissions = 0;
+        staff.expectSendFailure(true);
+        await staff.page.route(messageRoute, async route => {
+            submissions++;
+            await pausedRequest;
+            await route.fulfill({ status: 503, json: { message: 'Fictional test backend unavailable.' } });
+        });
+        try {
+            await draft.press('Enter');
+            await staff.page.getByRole('button', { name: 'Sending…', exact: true }).waitFor();
+            assert.equal(await staff.page.getByRole('button', { name: 'Sending…', exact: true }).isEnabled(), false);
+            await draft.press('Enter');
+        } finally {
+            unblockRequest();
+        }
+        await staff.page.getByRole('alert').filter({ hasText: 'Fictional test backend unavailable.' }).waitFor();
+        assert.equal(submissions, 1);
+        assert.equal(await draft.inputValue(), 'QA draft preserved');
+        assert.deepEqual(await geometry(staff.page), initialLayout);
+        await staff.page.unroute(messageRoute);
+        staff.expectSendFailure(false);
+        await staff.page.getByRole('button', { name: 'Send', exact: true }).click();
+        await bubble(staff.page, 'QA draft preserved').waitFor();
+        assert.ok(await atBottom(staff.page));
+        await api(owner.context, '/records/messages', 'POST', { patient_id: other.id, message: 'QA automatic refresh at bottom' });
+        await bubble(staff.page, 'QA automatic refresh at bottom').waitFor();
+        assert.ok(await atBottom(staff.page));
+        await recipient(staff.page);
         await staff.page.bringToFront();
         await staff.page.setViewportSize({ width: 390, height: 810 });
         await bubble(staff.page, 'QA patient reply').waitFor();
-        await roleAppearance(staff.page, patientMessage, false, 'rgb(240, 242, 238)');
+        await roleAppearance(staff.page, patientMessage, false, 'rgb(255, 255, 255)');
 
         await messageAction(staff.page, 'QA staff message', 'Edit Message');
         assert.equal(await dialog(staff.page).getByRole('textbox', { name: 'Message' }).inputValue(), 'QA staff message');
@@ -225,8 +393,9 @@ async function verify() {
         await recipient(owner.page);
         await send(owner.page, 'QA owner message');
         const ownerMessage = await messageRecord(owner.context, patient.id, 'QA owner message');
-        await roleAppearance(owner.page, ownerMessage, true, 'rgb(35, 75, 34)');
-        await roleAppearance(patient.page, ownerMessage, false, 'rgb(35, 75, 34)');
+        await roleAppearance(owner.page, ownerMessage, true, 'rgb(229, 239, 223)');
+        await roleAppearance(patient.page, ownerMessage, false, 'rgb(255, 255, 255)');
+        await avatar(bubble(patient.page, ownerMessage.message), pathFor(ownerAccount));
         await conversationAction(owner.page);
         await secondConfirmation(owner.page, 'Conversation', true);
         await owner.page.getByRole('status').filter({ hasText: 'Conversation deleted successfully.' }).waitFor();
@@ -248,12 +417,26 @@ async function verify() {
         await conversationAction(patient.page);
         await secondConfirmation(patient.page, 'Conversation', true);
         await patient.page.reload();
-        await patient.page.getByText('No messages yet.', { exact: true }).waitFor();
+        await patient.page.getByRole('heading', { name: 'Start a conversation' }).waitFor();
+        await avatar(patient.page.locator('.sidefoot-profile'), '/api/profile-picture?');
         await send(patient.page, 'QA fresh after removal');
         await staff.page.bringToFront();
         await conversation(staff.page).click();
         await bubble(staff.page, 'QA fresh after removal').waitFor();
         assert.equal(await staff.page.locator('[data-message-id]').count(), 1);
+
+        const fresh = bubble(staff.page, 'QA fresh after removal');
+        await staff.page.route('**/api/profile-pictures/' + patientAccount.id + '?*', route =>
+            route.fulfill({ status: 200, contentType: 'image/png', body: 'broken image' }));
+        await staff.page.reload();
+        await conversation(staff.page).click();
+        await fresh.locator('.user-avatar').getByText('FQ', { exact: true }).waitFor();
+        await fresh.locator('.user-avatar img').waitFor({ state: 'detached' });
+        await staff.page.unroute('**/api/profile-pictures/' + patientAccount.id + '?*');
+        await api(patient.context, '/profile-picture', 'DELETE');
+        await staff.page.getByRole('button', { name: 'Refresh messages' }).click();
+        assert.equal((await api(patient.context, '/me')).profile_picture_updated_at, null);
+        assert.equal((await staff.context.request.get(pathFor(patientAccount))).status(), 404);
 
         await api(owner.context, '/records/patients/' + patient.id + '?patientAction=archive', 'DELETE');
         await staff.page.getByRole('heading', { name: 'Select a patient' }).waitFor();
@@ -267,12 +450,12 @@ async function verify() {
         await conversation(owner.page).waitFor({ state: 'detached' });
         await patient.page.bringToFront();
         await patient.page.getByText('This conversation is unavailable.', { exact: true }).waitFor();
-        assert.equal(await patient.page.getByRole('button', { name: 'Send', exact: true }).count(), 0);
+        assert.equal(await patient.page.getByRole('button', { name: 'Send', exact: true }).isEnabled(), false);
         assert.deepEqual(await api(other.context, '/messages/sync'), (await api(owner.context,
             '/messages/sync?patient_id=' + other.id)).map(message => ({ ...message, owned: false })));
         assert.deepEqual(errors, []);
         await api(owner.context, '/permissions/staff', 'PUT', prior);
-        console.log('PASS: Chrome Owner, Staff, and Patient roles, message bubble colors and alignment, messaging workflows, mobile menu, and automatic archive refresh.');
+        console.log('PASS: Chrome Owner, Staff, and Patient roles, PNG/WebP/JPEG photos and invalid upload rejection, photo sync/fallback, avatar privacy, fixed desktop/mobile chat, scrolling, failed-send retry, message actions, and archive refresh.');
     } finally {
         await browser.close();
     }
