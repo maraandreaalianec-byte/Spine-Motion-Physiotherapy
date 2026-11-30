@@ -95,6 +95,9 @@ async function verify() {
 
         await page.goto('/expenses');
         await page.getByRole('heading', { name: 'No expenses recorded yet' }).waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Record Expense', exact: true }).count(), 1);
+        assert.equal(await page.getByRole('button', { name: 'Date range' }).locator('span').first().innerText(), 'All Dates');
+        assert.equal(await page.getByLabel('Start date').count(), 0);
         await page.getByRole('button', { name: 'Record Expense', exact: true }).click();
         await pickCategory(page, 'Utilities');
         const overlay = dialog(page);
@@ -105,8 +108,17 @@ async function verify() {
         await overlay.getByRole('combobox', { name: 'Payment Method' }).selectOption('GCash');
         await overlay.getByLabel('Reference Number').fill(original.reference_no);
         await overlay.getByRole('button', { name: 'Save Expense' }).click();
-        await overlay.getByRole('alert').filter({ hasText: 'greater than zero' }).waitFor();
+        await overlay.getByRole('alert').filter({ hasText: 'Please enter a valid expense amount greater than ₱0.00.' }).waitFor();
+        const amount = overlay.getByLabel(/Amount \(PHP\)/);
+        for (const [typed, formatted] of [
+            ['500', '500.00'], ['500.5', '500.50'], ['1,500', '1,500.00'], ['12,500.75', '12,500.75'],
+        ]) {
+            await amount.fill(typed);
+            await amount.evaluate(input => input.blur());
+            assert.equal(await amount.inputValue(), formatted);
+        }
         await overlay.getByLabel(/Amount \(PHP\)/).fill(original.amount);
+        await amount.evaluate(input => input.blur());
         await overlay.locator('input[type=file]').setInputFiles(png);
         await overlay.getByRole('img', { name: 'Selected receipt preview' }).waitFor();
         await overlay.getByRole('button', { name: /Add category/i }).click();
@@ -120,7 +132,7 @@ async function verify() {
         assert.equal(await overlay.getByLabel('Description', { exact: true }).inputValue(), original.description);
         await overlay.getByText(png.name, { exact: true }).waitFor();
         await overlay.getByRole('button', { name: 'Save Expense' }).evaluate(button => { button.click(); button.click(); });
-        await page.getByRole('status').filter({ hasText: 'Expense recorded.' }).waitFor();
+        await page.getByRole('status').filter({ hasText: 'Expense recorded successfully.' }).waitFor();
         const saved = await api(owner, expenses);
         assert.equal(saved.length, 1);
         const [expense] = saved;
@@ -132,14 +144,26 @@ async function verify() {
         await api(owner, categories, 'POST', { name: '  ' + testCategory.toUpperCase() + ' ' }, 409);
         await api(staff, categories, 'POST', { name: 'Forbidden ' + tag }, 403);
 
-        await page.getByRole('textbox', { name: 'Search records' }).fill(original.reference_no);
-        await page.getByRole('combobox', { name: 'Filter by expense category' }).selectOption(String(categoryId));
-        await page.getByLabel('Start date').fill(date);
-        await page.getByLabel('End date').fill(date);
+        await page.getByRole('textbox', { name: 'Search expenses' }).fill(original.reference_no);
+        await page.getByRole('combobox', { name: 'Expense category' }).selectOption(String(categoryId));
+        await page.getByRole('button', { name: 'Date range' }).click();
+        const dateRange = page.getByRole('dialog', { name: 'Select expense date range' });
+        await dateRange.getByLabel('Start date').fill(date);
+        await dateRange.getByLabel('End date').fill(date);
+        await dateRange.getByLabel('End date').fill('2025-11-27');
+        await dateRange.getByText('The start date must be on or before the end date.').waitFor();
+        assert.equal(await dateRange.getByLabel('End date').inputValue(), date);
+        assert.ok((await page.getByRole('button', { name: 'Date range' }).locator('span').first().innerText())
+            .includes('Nov 28, 2025'));
+        await dateRange.getByRole('button', { name: 'Done' }).click();
         await row(page, expense.id).getByRole('button', { name: 'View Receipt' }).click();
         assert.equal(await overlay.getByRole('img', { name: 'Expense receipt preview' })
             .evaluate(async image => { await image.decode(); return image.naturalHeight; }), 90);
         await close(page);
+        await page.getByRole('button', { name: 'Date range' }).click();
+        await page.getByRole('dialog', { name: 'Select expense date range' }).getByRole('button', { name: 'Clear range' }).click();
+        assert.equal(await page.getByRole('button', { name: 'Date range' }).locator('span').first().innerText(), 'All Dates');
+        await row(page, expense.id).waitFor();
         await row(page, expense.id).getByRole('button', { name: 'Edit', exact: true }).click();
         await overlay.locator('input[type=file]').setInputFiles(pdf);
         await overlay.getByRole('button', { name: 'Save Expense' }).click();
@@ -198,7 +222,7 @@ async function verify() {
         await overlay.getByLabel(/Expense Date/).fill(date);
         await overlay.getByLabel(/Payee/).fill('Utility provider');
         await overlay.getByRole('button', { name: 'Save Expense' }).click();
-        await page.getByRole('status').filter({ hasText: 'Expense recorded.' }).waitFor();
+        await page.getByRole('status').filter({ hasText: 'Expense recorded successfully.' }).waitFor();
         const linkedExpense = (await api(owner, expenses)).find(row => row.recurring_id === schedule.id);
         assert.ok(linkedExpense);
         assert.equal(linkedExpense.notes, 'Utility renewal details');

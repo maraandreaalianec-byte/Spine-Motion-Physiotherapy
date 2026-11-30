@@ -2280,9 +2280,121 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     overflow-wrap: anywhere;
 }
 
-.expense-filters :is(select, input[type='date']) {
-    width: auto;
-    max-width: 100%;
+.expense-heading-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.expense-heading-actions .btn {
+    min-height: 40px;
+    white-space: nowrap;
+}
+
+.expense-filters {
+    display: grid;
+    grid-template-columns: minmax(180px, 1.1fr) minmax(180px, 0.9fr) minmax(260px, 1.2fr);
+    align-items: stretch;
+    gap: 10px;
+}
+
+.expense-filters > input,
+.expense-filters > select,
+.expense-date-range,
+.expense-date-range-trigger {
+    min-width: 0;
+    width: 100%;
+}
+
+.expense-filters > input,
+.expense-filters > select,
+.expense-date-range-trigger {
+    min-height: 40px;
+}
+
+.expense-date-range {
+    position: relative;
+}
+
+.expense-date-range-trigger {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--text);
+    text-align: left;
+}
+
+.expense-date-range-trigger:hover {
+    border-color: var(--secondary);
+}
+
+.expense-date-range-trigger > span:first-of-type {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.expense-date-range-trigger svg {
+    width: 17px;
+    height: 17px;
+    flex: none;
+    fill: none;
+    stroke: var(--secondary);
+    stroke-width: 1.7;
+}
+
+.expense-date-range-chevron {
+    margin-left: auto;
+    color: var(--muted);
+}
+
+.expense-date-range-popover {
+    position: absolute;
+    z-index: 12;
+    top: calc(100% + 6px);
+    right: 0;
+    width: min(390px, calc(100vw - 32px));
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: var(--shadow-lg);
+}
+
+.expense-date-range-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.expense-date-range-fields .field {
+    min-width: 0;
+}
+
+.expense-date-range-error {
+    display: block;
+    min-height: 18px;
+    margin-top: 8px;
+    color: transparent;
+    font-size: 12px;
+}
+
+.expense-date-range-error.is-error {
+    color: var(--danger);
+}
+
+.expense-date-range-actions {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
 }
 
 .expense-table :is(th, td):nth-child(5) {
@@ -2298,17 +2410,75 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     overflow-wrap: anywhere;
 }
 
+.expense-empty {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 8px;
+    min-height: 180px;
+    padding: 24px;
+    text-align: center;
+}
+
 .expense-empty h3 {
-    margin: 0 0 8px;
+    margin: 0;
     color: var(--primary);
 }
 
-.expense-empty .btn {
-    margin-top: 12px;
+.expense-empty svg {
+    width: 32px;
+    height: 32px;
+    fill: none;
+    stroke: var(--secondary);
+    stroke-width: 1.6;
+}
+
+.expense-empty p {
+    max-width: 420px;
+    margin: 0;
 }
 
 .modal.expense-modal {
+    width: min(760px, 100%);
     overflow-y: auto;
+}
+
+.expense-form-error {
+    box-sizing: border-box;
+    min-height: 52px;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid transparent;
+    background: transparent;
+    visibility: hidden;
+}
+
+.expense-form-error.error {
+    padding: 10px 12px;
+    border-color: #ebc4c4;
+    background: var(--danger-bg);
+    color: var(--danger);
+    visibility: visible;
+}
+
+.expense-amount-feedback {
+    display: block;
+    min-height: 32px;
+    color: transparent;
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.expense-amount-feedback.is-error {
+    color: var(--danger);
+}
+
+.expense-amount-field input[aria-invalid='true'] {
+    border-color: var(--danger);
+}
+
+.expense-amount-field input[aria-invalid='true']:focus {
+    box-shadow: 0 0 0 3px rgba(183, 65, 65, 0.14);
 }
 
 .expense-category-field,
@@ -2472,6 +2642,52 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     .appointment-hours-list {
         grid-template-columns: 1fr;
         gap: 5px;
+    }
+}
+
+@media (max-width: 1050px) {
+    .expense-filters {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .expense-filters > input {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 760px) {
+    .expense-heading-actions {
+        width: 100%;
+        justify-content: flex-start;
+    }
+
+    .expense-heading-actions .btn {
+        flex: 1 1 160px;
+    }
+
+    .expense-filters {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .expense-filters > input {
+        grid-column: auto;
+    }
+
+    .expense-date-range-popover {
+        right: auto;
+        left: 0;
+    }
+
+    .expense-form .formgrid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .expense-empty {
+        min-height: 150px;
+    }
+
+    .modal.expense-modal {
+        max-height: calc(100dvh - 24px);
     }
 }
 

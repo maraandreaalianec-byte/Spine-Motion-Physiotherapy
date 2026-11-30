@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import SearchablePicker from './SearchablePicker';
 import { FinanceField } from './FinanceFields';
-import { formatPaymentDate, paymentCents, paymentMethodLabel, paymentPeso } from '../services/paymentForm';
+import { formatPaymentDate, paymentMethodLabel, paymentPeso } from '../services/paymentForm';
+import { formatExpenseAmountInput, invalidExpenseAmountMessage, parseExpenseAmount } from '../services/expenseAmount';
 import { expenseCategoryStatus } from '../services/expenseCategoryStatus';
 import modules from '../services/modules.json';
 
@@ -23,7 +24,11 @@ export default function ExpenseForm({ form, categories, categoryLoading, categor
     const fileInput = useRef(null);
     const [fileError, setFileError] = useState('');
     const [preview, setPreview] = useState('');
-    const amount = paymentCents(form.amount);
+    const [amountTouched, setAmountTouched] = useState(false);
+    const amount = parseExpenseAmount(form.amount);
+    const amountInvalid = amount == null || amount <= 0n;
+    const amountError = amountTouched && amountInvalid && error !== invalidExpenseAmountMessage
+        ? invalidExpenseAmountMessage : '';
     useEffect(() => {
         if (!receipt || !/\.(?:jpe?g|png)$/i.test(receipt.name)) { setPreview(''); return undefined; }
         const url = URL.createObjectURL(receipt);
@@ -45,16 +50,21 @@ export default function ExpenseForm({ form, categories, categoryLoading, categor
     }
     const input = (key, props) => <input id={'expense-' + key} disabled={busy} value={form[key] ?? ''}
         onChange={event => update(key, event.target.value)} {...props}/>;
+    function submit(event) {
+        setAmountTouched(true);
+        save(event);
+    }
 
-    return <form className="finance-overlay expense-form" onSubmit={save}>
+    return <form className="finance-overlay expense-form" onSubmit={submit}>
         <p className="muted expense-intro">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
                 <path d="M3 7h16v13H3zm0 0 13-4v4m3 4h3v5h-6v-5z"/>
             </svg>
-            Record clinic expenditures and keep financial records up to date.
+            {form.id ? 'Update the details of your clinic expense.' : 'Enter the details of your clinic expense.'}
         </p>
         {form.recurring_id && <p className="notice">Recurring occurrence due {formatPaymentDate(form.recurring_due_date)}</p>}
-        {error && <p className="error" role="alert">{error}</p>}
+        <p className={error ? 'error expense-form-error' : 'expense-form-error'}
+            role={error ? 'alert' : undefined} aria-live="polite">{error || '\u00a0'}</p>
         <section className="finance-overlay-section" aria-labelledby="expense-information">
             <h3 id="expense-information">Expense Information</h3>
             <div className="formgrid">
@@ -66,12 +76,18 @@ export default function ExpenseForm({ form, categories, categoryLoading, categor
                         {categoryError && refreshCategories && <button type="button" className="btn outline" onClick={refreshCategories}>Retry categories</button>}
                     </div>
                 </div>
-                <FinanceField id="expense-amount" label="Amount (PHP) *">
+                <div className="field expense-amount-field">
+                    <label htmlFor="expense-amount">Amount (PHP) *</label>
                     <div className="income-amount-input"><span aria-hidden="true">₱</span>
-                        {input('amount', { required: true, inputMode: 'decimal', pattern: '[0-9]{1,12}(\\.[0-9]{1,2})?',
-                            placeholder: '0.00', title: 'Enter a positive amount with up to two decimal places.' })}
+                        {input('amount', { type: 'text', inputMode: 'decimal', autoComplete: 'off', maxLength: 20,
+                            'aria-required': 'true', 'aria-invalid': String(amountTouched && amountInvalid),
+                            'aria-describedby': 'expense-amount-help expense-amount-error', placeholder: '0.00',
+                            onBlur: event => update('amount', formatExpenseAmountInput(event.target.value)) })}
                     </div>
-                </FinanceField>
+                    <small id="expense-amount-help" className="muted">Enter the total amount paid or incurred for this expense.</small>
+                    <small id="expense-amount-error" className={amountError ? 'expense-amount-feedback is-error' : 'expense-amount-feedback'}
+                        aria-live="polite">{amountError || '\u00a0'}</small>
+                </div>
                 <FinanceField id="expense-description" label="Description" wide>
                     <textarea id="expense-description" rows={3} maxLength={255} placeholder="Enter expense description..."
                         disabled={busy} value={form.description ?? ''} onChange={event => update('description', event.target.value)}/>

@@ -1328,7 +1328,12 @@ public class ClinicApi {
             String type = f.get("type").toString();
             Object v = b.get(k);
             if (v == null || v.toString().isBlank()) {
-                if ((create || b.containsKey(k)) && truth(f.get("required"))) throw bad(f.get("label") + " is required");
+                if ((create || b.containsKey(k)) && truth(f.get("required"))) {
+                    if (t.equals("expenses") && k.equals("amount")) {
+                        throw bad("Please enter a valid expense amount greater than ₱0.00.");
+                    }
+                    throw bad(f.get("label") + " is required");
+                }
                 if (b.containsKey(k) && !truth(f.get("required")) && !k.equals("password")) out.put(k, null);
                 continue;
             }
@@ -1338,7 +1343,8 @@ public class ClinicApi {
                 v = v instanceof Number ? dec(v).toPlainString() : v.toString().strip();
                 if (!v.toString().matches("[0-9]{1,12}(\\.[0-9]{1,2})?")) {
                     throw bad(t.equals("services") ? "Enter a nonnegative rate with up to two decimal places."
-                        : "Enter an amount greater than zero with up to two decimal places.");
+                        : t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00."
+                            : "Enter an amount greater than zero with up to two decimal places.");
                 }
             }
             if (type.equals("number")) {
@@ -1832,7 +1838,7 @@ public class ClinicApi {
 
     private Map<String, Object> recordExpense(Map<String, Object> actor, Map<String, Object> body, @Nullable ExpenseUpload upload) {
         var values = clean("expenses", body, true);
-        if (dec(values.get("amount")).signum() <= 0) throw bad("Amount must be positive");
+        if (dec(values.get("amount")).signum() <= 0) throw bad("Please enter a valid expense amount greater than ₱0.00.");
         if (upload != null) values.put("receipt_name", upload.name());
         Long recurringId = body.get("recurring_id") == null ? null : id(body.get("recurring_id"));
         if (recurringId != null) {
@@ -2337,7 +2343,9 @@ public class ClinicApi {
             if (!"PATIENT".equals(v.get("role"))) v.put("patient_id", null);
             v.putIfAbsent("active", true);
         }
-        if (Set.of("income", "expenses", "recurring").contains(t) && dec(v.get("amount")).signum() <= 0) throw bad("Amount must be positive");
+        if (Set.of("income", "expenses", "recurring").contains(t) && dec(v.get("amount")).signum() <= 0) {
+            throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00." : "Amount must be positive");
+        }
         if (t.equals("reminders") && dec(v.get("minutes_before")).signum() <= 0) throw bad("Reminder timing must be positive");
         long rid = insert(t, v);
         log(a, "CREATE", t, rid, null, t.equals("messages") ? Map.of("patient_id", v.get("patient_id")) : safe(v));
@@ -2432,7 +2440,9 @@ public class ClinicApi {
             }
         }
         if (Set.of("income", "expenses", "recurring").contains(t) && v.containsKey("amount")
-            && dec(v.get("amount")).signum() <= 0) throw bad("Amount must be positive");
+            && dec(v.get("amount")).signum() <= 0) {
+            throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00." : "Amount must be positive");
+        }
         if (t.equals("reminders") && v.containsKey("minutes_before") && dec(v.get("minutes_before")).signum() <= 0) {
             throw bad("Reminder timing must be positive");
         }
