@@ -2258,6 +2258,127 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     font-variant-numeric: tabular-nums;
 }
 
+.expense-stats {
+    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+}
+
+.expense-stats strong {
+    overflow-wrap: anywhere;
+}
+
+.expense-filters :is(select, input[type='date']) {
+    width: auto;
+    max-width: 100%;
+}
+
+.expense-table :is(th, td):nth-child(5) {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.expense-table :is(th, td):nth-child(3) {
+    min-width: 140px;
+    max-width: 270px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.expense-empty h3 {
+    margin: 0 0 8px;
+    color: var(--primary);
+}
+
+.expense-empty .btn {
+    margin-top: 12px;
+}
+
+.modal.expense-modal {
+    overflow-y: auto;
+}
+
+.expense-category-field,
+.expense-upload-content {
+    display: grid;
+    min-width: 0;
+    justify-items: start;
+    gap: 8px;
+}
+
+.expense-category-field .field {
+    width: 100%;
+}
+
+.expense-category-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.expense-category-actions:empty {
+    display: none;
+}
+
+.expense-intro {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.expense-intro svg {
+    flex: none;
+    color: var(--finance-heading);
+}
+
+.expense-upload,
+.expense-total {
+    border: 1px solid var(--finance-border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    background: var(--finance-surface);
+    color: var(--finance-heading);
+    display: flex;
+    gap: 12px;
+}
+
+.expense-upload svg {
+    margin-top: 8px;
+    flex: none;
+}
+
+.expense-upload-content p {
+    overflow-wrap: anywhere;
+}
+
+.expense-total {
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+
+.expense-total > div {
+    flex: 1 1 210px;
+}
+
+.expense-total strong {
+    font-size: 1.35rem;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.expense-local-preview,
+.expense-receipt-preview {
+    display: block;
+    width: auto;
+    max-width: 100%;
+    max-height: 55vh;
+    object-fit: contain;
+}
+
+.expense-local-preview {
+    max-height: 96px;
+}
+
 /* Responsive Breakpoints */
 
 @media (max-width: 1000px) {

@@ -124,7 +124,9 @@ export default function Dashboard({ user }) {
                             </Link>
                         </div>}
                         {allowed('recurring') && get('recurring').filter(x => x.next_due <= date).map(row => <div className="listrow" key={row.id}>
-                            <span>{row.description} due</span><Link to="/recurring" className="btn outline">Review</Link>
+                            <span>{row.description} due</span>{canWrite(user, 'recurring') && canWrite(user, 'expenses')
+                                ? <Link to="/expenses" state={{ expenseOccurrence: row }} className="btn outline">Record Due Expense</Link>
+                                : <Link to="/recurring" className="btn outline">Review</Link>}
                         </div>)}
                         {allowed('alerts') && <Link className="btn outline" to="/alerts">View clinic alerts</Link>}
                     </div>

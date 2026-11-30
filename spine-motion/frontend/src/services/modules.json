@@ -537,7 +537,20 @@
             },
             {
                 "key": "receipt_name",
-                "label": "Receipt filename (reference only)",
+                "label": "Receipt",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "payment_method",
+                "label": "Payment method",
+                "type": "select",
+                "ref": "Cash,GCash,Maya,PayPal,Bank transfer,Card,Other",
+                "required": false
+            },
+            {
+                "key": "reference_no",
+                "label": "Reference number",
                 "type": "text",
                 "required": false
             }

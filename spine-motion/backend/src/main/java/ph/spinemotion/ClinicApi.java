@@ -651,7 +651,15 @@ public class ClinicApi {
                    COALESCE(a.service_rate,s.rate) AS service_rate
             FROM appointments a JOIN services s ON s.id=a.service_id
             """;
-        case "expenses" -> "SELECT e.*, EXISTS(SELECT 1 FROM expense_receipts r WHERE r.expense_id=e.id) AS has_receipt FROM expenses e";
+        case "expenses" -> """
+            SELECT e.id,e.category_id,e.description,e.payee,e.amount,e.transaction_date,
+                   e.payment_method,e.reference_no,e.created_at,e.updated_at,e.recurring_id,e.recurring_due_date,
+                   c.name AS category_name,COALESCE(r.file_name,e.receipt_name) AS receipt_name,
+                   r.expense_id IS NOT NULL AS has_receipt,r.content_type AS receipt_type,
+                   octet_length(r.content) AS receipt_size,r.uploaded_at AS receipt_uploaded_at
+            FROM expenses e JOIN categories c ON c.id=e.category_id
+            LEFT JOIN expense_receipts r ON r.expense_id=e.id
+            """;
         case "programs" -> """
             SELECT p.*,
                    COALESCE(p.custom_exercise_name, e.name) AS exercise_name,
@@ -723,7 +731,7 @@ public class ClinicApi {
 
     private Map<String, Object> financeDates(Map<String, Object> row) {
         var result = new LinkedHashMap<>(row);
-        for (String field : List.of("payment_date", "bill_date", "due_date", "transaction_date")) {
+        for (String field : List.of("payment_date", "bill_date", "due_date", "transaction_date", "next_due", "recurring_due_date")) {
             if (result.get(field) instanceof java.sql.Date date) result.put(field, date.toLocalDate().toString());
         }
         return result;
@@ -772,6 +780,9 @@ public class ClinicApi {
         }
         if (t.equals("income")) {
             return db.queryForList(incomeQuery(a) + " ORDER BY i.id DESC").stream().map(this::financeDates).toList();
+        }
+        if (t.equals("expenses") || t.equals("recurring")) {
+            return db.queryForList(select(t) + " ORDER BY id DESC").stream().map(this::financeDates).toList();
         }
         String q = select(t);
         if (patient(a)) {
@@ -1310,7 +1321,7 @@ public class ClinicApi {
             }
             if (!(v instanceof String || v instanceof Number || v instanceof Boolean)) throw bad("Invalid " + f.get("label"));
             if (type.equals("ref")) v = id(v);
-            if ((t.equals("services") && k.equals("rate")) || (t.equals("income") && k.equals("amount"))) {
+            if ((t.equals("services") && k.equals("rate")) || (Set.of("income", "expenses", "recurring").contains(t) && k.equals("amount"))) {
                 v = v instanceof Number ? dec(v).toPlainString() : v.toString().strip();
                 if (!v.toString().matches("[0-9]{1,12}(\\.[0-9]{1,2})?")) {
                     throw bad(t.equals("services") ? "Enter a nonnegative rate with up to two decimal places."
@@ -1346,7 +1357,7 @@ public class ClinicApi {
                 validatePassword(v.toString());
                 out.put("password_hash", enc.encode(v.toString()));
             } else if (Set.of("text", "textarea", "email", "select").contains(type)) {
-                String value = t.equals("services") ? v.toString().strip() : v.toString().trim();
+                String value = Set.of("services", "categories", "expenses").contains(t) ? v.toString().strip() : v.toString().trim();
                 if (!type.equals("textarea") && value.length() > 255) throw bad(f.get("label") + " is too long");
                 out.put(k, value);
             } else out.put(k, v);
@@ -1383,6 +1394,7 @@ public class ClinicApi {
         m.remove("locked_until");
         m.remove("activation_code_hash");
         m.remove("activation_expires_at");
+        m.remove("request_hash");
         return m;
     }
 
@@ -1589,16 +1601,32 @@ public class ClinicApi {
         }
     }
 
+    private void ensureUniqueExpenseCategory(Map<String, Object> values, @Nullable Object oldName, long ignoreId) {
+        if (!values.containsKey("name") || Objects.equals(values.get("name"), oldName)) return;
+        String name = values.get("name").toString();
+        if (name.codePoints().noneMatch(Character::isLetterOrDigit) || name.codePoints().anyMatch(Character::isISOControl)) {
+            throw bad("Enter a valid expense category name.");
+        }
+        if (oldName instanceof String previous && name.equalsIgnoreCase(previous.strip())) return;
+        db.queryForList("SELECT pg_advisory_xact_lock(hashtext('spine_motion.categories'), hashtext(lower(btrim(?))))", name);
+        if (counted("SELECT COUNT(*) FROM categories WHERE lower(btrim(name))=lower(btrim(?)) AND id<>?", name, ignoreId) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "An expense category with this name already exists.");
+        }
+    }
+
+    private void requireActiveExpenseCategory(Object categoryId) {
+        if (db.queryForList("SELECT id FROM categories WHERE id=? AND active FOR SHARE", categoryId).isEmpty()) {
+            throw bad("Select an active expense category.");
+        }
+    }
+
     @PostMapping(path = "/records/expenses", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Transactional(rollbackFor = java.io.IOException.class)
     public Map<String, Object> createExpenseWithReceipt(@RequestPart("record") Map<String, Object> record,
             @RequestPart("receipt") MultipartFile receipt, HttpServletRequest request) throws java.io.IOException {
         var a = actor(request);
         access("expenses", a, true);
-        var values = expenseReceiptValues(record, receipt);
-        var created = create("expenses", values, request);
-        saveExpenseReceipt(a, id(created.get("id")), (String) values.get("receipt_name"), receipt);
-        return created;
+        return recordExpense(a, record, readExpenseUpload(receipt));
     }
 
     @PutMapping(path = "/records/expenses/{expenseId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -1608,31 +1636,69 @@ public class ClinicApi {
             @RequestPart("receipt") MultipartFile receipt, HttpServletRequest request) throws java.io.IOException {
         var a = actor(request);
         access("expenses", a, true);
-        var values = expenseReceiptValues(record, receipt);
+        var upload = readExpenseUpload(receipt);
+        if (truth(record.get("remove_receipt"))) throw bad("Choose replacement or removal for this receipt.");
+        var values = new LinkedHashMap<>(record);
+        values.put("receipt_name", upload.name());
         var result = edit("expenses", expenseId, values, request);
-        saveExpenseReceipt(a, expenseId, (String) values.get("receipt_name"), receipt);
+        saveExpenseReceipt(a, expenseId, upload);
         return result;
     }
 
-    private Map<String, Object> expenseReceiptValues(Map<String, Object> record, MultipartFile receipt) {
+    private record ExpenseUpload(String name, MediaType type, byte[] bytes) {}
+
+    private ExpenseUpload readExpenseUpload(MultipartFile receipt) throws java.io.IOException {
         if (receipt.isEmpty() || receipt.getSize() > 5 * 1024 * 1024) {
             throw bad("Choose a receipt file up to 5 MB");
         }
         String name = Objects.toString(receipt.getOriginalFilename(), "").replace('\\', '/');
         name = name.substring(name.lastIndexOf('/') + 1).replaceAll("[\\p{Cntrl}]", "").trim();
         if (name.isBlank() || name.length() > 255) throw bad("Enter a valid receipt filename");
-        var values = new LinkedHashMap<>(record);
-        values.put("receipt_name", name);
-        return values;
+        byte[] bytes = receipt.getBytes();
+        var type = expenseReceiptType(bytes);
+        String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        if (!(type.equals(MediaType.APPLICATION_PDF) && extension.equals("pdf")
+            || type.equals(MediaType.IMAGE_JPEG) && Set.of("jpg", "jpeg").contains(extension)
+            || type.equals(MediaType.IMAGE_PNG) && extension.equals("png"))) {
+            throw bad("Upload a valid PDF, JPG, or PNG receipt with a matching filename extension.");
+        }
+        return new ExpenseUpload(name, type, bytes);
     }
 
-    private void saveExpenseReceipt(Map<String, Object> actor, long expenseId, String name, MultipartFile receipt)
-            throws java.io.IOException {
+    @NonNull
+    private MediaType expenseReceiptType(byte[] bytes) {
+        if (bytes.length >= 14 && new String(bytes,0,8,StandardCharsets.US_ASCII).matches("%PDF-[12]\\.[0-9]")
+            && new String(bytes,Math.max(0,bytes.length-1024),Math.min(bytes.length,1024),StandardCharsets.US_ASCII)
+                .stripTrailing().endsWith("%%EOF")) return MediaType.APPLICATION_PDF;
+        if (bytes.length >= 33 && Arrays.equals(bytes, 0, 16,
+            new byte[]{(byte)137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82}, 0, 16)
+            && Arrays.equals(bytes, bytes.length-12, bytes.length,
+                new byte[]{0,0,0,0,73,69,78,68,(byte)174,66,96,(byte)130}, 0, 12)) return MediaType.IMAGE_PNG;
+        if (bytes.length >= 10 && bytes[0] == (byte)255 && bytes[1] == (byte)216 && bytes[2] == (byte)255
+            && bytes[bytes.length-2] == (byte)255 && bytes[bytes.length-1] == (byte)217) return MediaType.IMAGE_JPEG;
+        return MediaType.APPLICATION_OCTET_STREAM;
+    }
+
+    private void saveExpenseReceipt(Map<String, Object> actor, long expenseId, ExpenseUpload upload) {
         db.update("""
-            INSERT INTO expense_receipts(expense_id,file_name,content) VALUES (?,?,?)
-            ON CONFLICT(expense_id) DO UPDATE SET file_name=EXCLUDED.file_name, content=EXCLUDED.content
-            """, expenseId, name, receipt.getBytes());
-        log(actor, "ATTACH", "expenses", expenseId, null, Map.of("receipt_name", name));
+            INSERT INTO expense_receipts(expense_id,file_name,content,content_type,uploaded_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(expense_id) DO UPDATE SET file_name=EXCLUDED.file_name,content=EXCLUDED.content,
+                content_type=EXCLUDED.content_type,uploaded_at=EXCLUDED.uploaded_at
+            """, expenseId, upload.name(), upload.bytes(), upload.type().toString());
+        log(actor, "ATTACH", "expenses", expenseId, null, Map.of("receipt_name", upload.name()));
+    }
+
+    @GetMapping("/records/expenses/{expenseId}")
+    public Map<String, Object> expenseDetail(@PathVariable long expenseId, HttpServletRequest request) {
+        var a = actor(request);
+        access("expenses", a, false);
+        var expense = financeDates(row(select("expenses") + " WHERE e.id=?", expenseId));
+        var creation = db.queryForList("""
+            SELECT actor FROM audit_log WHERE record_type='expenses' AND action='CREATE' AND record_id=? ORDER BY id LIMIT 1
+            """, expenseId);
+        if (!creation.isEmpty()) expense.put("recorded_by", creation.get(0).get("actor"));
+        log(a, "READ", "expenses", expenseId, null, null);
+        return expense;
     }
 
     @GetMapping("/records/expenses/{expenseId}/receipt")
@@ -1640,13 +1706,76 @@ public class ClinicApi {
         var a = actor(request);
         access("expenses", a, false);
         var receipt = row("SELECT file_name,content FROM expense_receipts WHERE expense_id=?", expenseId);
+        byte[] bytes = (byte[])receipt.get("content");
         log(a, "READ_RECEIPT", "expenses", expenseId, null, null);
         return ResponseEntity.ok()
-            .contentType(Objects.requireNonNull(MediaType.APPLICATION_OCTET_STREAM))
+            .contentType(expenseReceiptType(bytes))
             .cacheControl(CacheControl.noStore())
+            .header("X-Content-Type-Options", "nosniff")
             .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                 .filename((String)receipt.get("file_name"), StandardCharsets.UTF_8).build().toString())
-            .body((byte[])receipt.get("content"));
+            .body(bytes);
+    }
+
+    private Map<String, Object> recordExpense(Map<String, Object> actor, Map<String, Object> body, @Nullable ExpenseUpload upload) {
+        var values = clean("expenses", body, true);
+        if (dec(values.get("amount")).signum() <= 0) throw bad("Amount must be positive");
+        if (upload != null) values.put("receipt_name", upload.name());
+        Long recurringId = body.get("recurring_id") == null ? null : id(body.get("recurring_id"));
+        if (recurringId != null) {
+            access("recurring", actor, true);
+            values.put("recurring_id", recurringId);
+            values.put("recurring_due_date", billDate(body, "recurring_due_date", "recurring due date"));
+        }
+        if (body.get("request_id") != null) {
+            UUID key;
+            try {
+                String raw = body.get("request_id").toString();
+                key = UUID.fromString(raw);
+                if (!key.toString().equalsIgnoreCase(raw)) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException e) {
+                throw bad("Invalid expense request ID. Reopen the form and try again.");
+            }
+            byte[] fingerprint;
+            try {
+                var digest = MessageDigest.getInstance("SHA-256");
+                digest.update(json.writeValueAsBytes(values));
+                if (upload != null) digest.update(upload.bytes());
+                fingerprint = digest.digest();
+            } catch (NoSuchAlgorithmException | JacksonException e) {
+                throw new IllegalStateException(e);
+            }
+            db.queryForList("SELECT pg_advisory_xact_lock(hashtext('spine_motion.expenses'), hashtext(?))", key.toString());
+            var existing = db.queryForList("SELECT id,request_hash FROM expenses WHERE request_id=?", key);
+            if (!existing.isEmpty()) {
+                if (!MessageDigest.isEqual(fingerprint, (byte[]) existing.get(0).get("request_hash"))) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"This expense request was already used for different details. Reopen the form.");
+                }
+                return Map.of("id", existing.get(0).get("id"));
+            }
+            values.put("request_id", key);
+            values.put("request_hash", fingerprint);
+        }
+        requireActiveExpenseCategory(values.get("category_id"));
+        if (recurringId != null) {
+            var schedule = row("SELECT next_due,frequency FROM recurring WHERE id=? FOR UPDATE", recurringId);
+            var due = LocalDate.parse(schedule.get("next_due").toString());
+            if (due.isAfter(LocalDate.now(CLINIC_TIME_ZONE)) || !due.equals(values.get("recurring_due_date"))) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "This occurrence is not due or was already recorded. Refresh recurring expenses.");
+            }
+            LocalDate next = switch (schedule.get("frequency").toString()) {
+                case "Weekly" -> due.plusWeeks(1);
+                case "Monthly" -> due.plusMonths(1);
+                case "Yearly" -> due.plusYears(1);
+                default -> throw bad("Choose a valid recurrence frequency.");
+            };
+            db.update("UPDATE recurring SET next_due=? WHERE id=?", next, recurringId);
+            log(actor, "ADVANCE", "recurring", recurringId, Map.of("next_due",due.toString()), Map.of("next_due",next.toString()));
+        }
+        long expenseId = insert("expenses", values);
+        log(actor, "CREATE", "expenses", expenseId, null, safe(values));
+        if (upload != null) saveExpenseReceipt(actor, expenseId, upload);
+        return Map.of("id", expenseId);
     }
 
     @GetMapping("/reminders/deliveries")
@@ -2001,6 +2130,7 @@ public class ClinicApi {
         access(t, a, true);
         if (t.equals("payments")) return recordPayment(a, b);
         if (t.equals("bills")) return recordBill(a, b);
+        if (t.equals("expenses")) return recordExpense(a, b, null);
         if (t.equals("notes")) {
             if (b.get("program_id") != null) access("programs", a, false);
             long noteId = treatmentNotes.save(null, b, a, false);
@@ -2026,6 +2156,8 @@ public class ClinicApi {
         }
         if (t.equals("exercises")) validateExerciseLibraryRecord(v, null);
         if (t.equals("services")) ensureUniqueServiceName(v, null);
+        if (t.equals("categories")) ensureUniqueExpenseCategory(v, null, -1);
+        if (t.equals("recurring")) requireActiveExpenseCategory(v.get("category_id"));
         if (t.equals("patients")) {
             if (!truth(v.get("consent"))) throw bad("Privacy consent is required");
             lockPatientRegistration(v);
@@ -2197,6 +2329,23 @@ public class ClinicApi {
             ensureUniqueServiceName(v, rid);
             v.put("updated_at", OffsetDateTime.now(ZoneOffset.UTC));
         }
+        if (t.equals("categories")) {
+            ensureUniqueExpenseCategory(v, old.get("name"), rid);
+            if (b.containsKey("active")) {
+                if (!(b.get("active") instanceof Boolean active)) throw bad("Choose a valid category status.");
+                v.put("active", active);
+            }
+        }
+        if ((t.equals("expenses") || t.equals("recurring")) && v.containsKey("category_id")
+            && id(v.get("category_id")) != id(old.get("category_id"))) requireActiveExpenseCategory(v.get("category_id"));
+        if (t.equals("expenses")) {
+            if (truth(b.get("remove_receipt"))) {
+                db.update("DELETE FROM expense_receipts WHERE expense_id=?", rid);
+                v.put("receipt_name", null);
+                log(a, "DETACH", "expenses", rid, null, null);
+            }
+            if (!v.isEmpty()) v.put("updated_at", OffsetDateTime.now(ZoneOffset.UTC));
+        }
         if (t.equals("users")) {
             if ("PATIENT".equals(merged.get("role")) && merged.get("patient_id") == null) throw bad("Link the patient account");
             if (!"PATIENT".equals(merged.get("role"))) v.put("patient_id", null);
@@ -2251,6 +2400,13 @@ public class ClinicApi {
             return Map.of("ok", true);
         }
         if (t.equals("income") && old.get("payment_id") != null) throw bad("Payment-linked income cannot be deleted directly");
+        if (t.equals("categories") && (counted("SELECT COUNT(*) FROM expenses WHERE category_id=?", rid) > 0
+            || counted("SELECT COUNT(*) FROM recurring WHERE category_id=?", rid) > 0)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This category is in use. Deactivate it to keep the expense history.");
+        }
+        if (t.equals("recurring") && counted("SELECT COUNT(*) FROM expenses WHERE recurring_id=?", rid) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This schedule has recorded expenses and must be kept for financial history.");
+        }
         if (t.equals("reminders") && counted("SELECT COUNT(*) FROM appointment_reminder_deliveries WHERE reminder_id=?", rid) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot delete this reminder setting because it has delivery history.");
         }

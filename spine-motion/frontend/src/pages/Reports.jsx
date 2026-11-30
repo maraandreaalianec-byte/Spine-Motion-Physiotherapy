@@ -15,12 +15,14 @@ export default function Reports({ user }) {
     }, [refresh]);
     const [start, setStart] = useState(today().slice(0, 7) + '-01'), [end, setEnd] = useState(today()), [type, setType] = useState('net');
     const [incomeGroup, setIncomeGroup] = useState('entries');
+    const [expenseCategory, setExpenseCategory] = useState('');
     const invalidRange = !start || !end || start > end;
     const get = k => data['/records/' + k] || [], range = (r, k) => r[k] >= start && r[k] <= end;
     const income = get('income').filter(r => range(r, 'transaction_date')), expenses = get('expenses').filter(r => range(r, 'transaction_date')), bills = get('bills').filter(r => range(r, 'bill_date'));
     const collected = sumCents(income), spent = sumCents(expenses), net = collected - spent;
     const categories = new Map(get('categories').map(row => [String(row.id), row.name]));
-    const grouped = groupAmounts(expenses, row => categories.get(String(row.category_id)) || 'Other');
+    const grouped = groupAmounts(expenses.filter(row => !expenseCategory || String(row.category_id) === expenseCategory),
+        row => categories.get(String(row.category_id)) || row.category_name || 'Other');
     const totals = billingTotals(bills);
     const billingRows = [
         ['Gross service charges', totals.gross], ['Approved discounts', totals.discount],
@@ -48,6 +50,10 @@ export default function Reports({ user }) {
                     <option value="week">Week starting Monday</option>
                     <option value="month">Month</option>
                     {canView(user, 'services') && <option value="service">Service</option>}
+                </select></label>}
+                {type === 'expenses' && <label>Expense category<select value={expenseCategory} onChange={event => setExpenseCategory(event.target.value)}>
+                    <option value="">All categories</option>
+                    {get('categories').map(category => <option key={category.id} value={category.id}>{category.name}{category.active === false ? ' (inactive)' : ''}</option>)}
                 </select></label>}
                 <button
                     className="btn outline"

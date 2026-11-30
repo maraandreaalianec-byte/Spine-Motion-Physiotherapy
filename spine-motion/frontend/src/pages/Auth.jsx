@@ -1,23 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { activatePatient, api, login, register, today } from '../services/api';
 import { getPasswordMatchState } from '../services/passwordMatch';
-
-function Brand() {
-    return (
-        <div className="entry-brand">
-            <img
-                src="/favicon.png"
-                alt="Spine & Motion Logo"
-                className="clinic-logo"
-            />
-            <span>
-                <strong>Spine &amp; Motion</strong>
-                <small>PHYSIOTHERAPY</small>
-            </span>
-        </div>
-    );
-}
-
+import ClinicLanding from './ClinicLanding';
 
 function Portrait({ clinic = false }) {
     return (
@@ -72,6 +56,7 @@ export default function Auth({ onLogin }) {
         [registrationPassword, setRegistrationPassword] = useState(''),
         [confirmationPassword, setConfirmationPassword] = useState('');
     const [activation, setActivation] = useState(null);
+    const [authOpen, setAuthOpen] = useState(false);
     const activationRequest = useRef(false);
     useEffect(() => {
         let active = true;
@@ -79,6 +64,7 @@ export default function Auth({ onLogin }) {
             if (active && result.activationRequired) {
                 setPortal('patient');
                 setActivation(result);
+                setAuthOpen(true);
             }
         }).catch(() => {
             // An existing activation session can also be resumed by signing in again.
@@ -87,11 +73,7 @@ export default function Auth({ onLogin }) {
     }, []);
     function choose(p) {
         setPortal(p);
-        setMode('login');
-        setErr('');
-        setShow(false);
-        setRegistrationPassword('');
-        setConfirmationPassword('');
+        switchMode('login');
     }
     function switchMode(m) {
         setMode(m);
@@ -165,7 +147,7 @@ export default function Auth({ onLogin }) {
             setBusy(false);
         }
     }
-    async function leaveActivation() {
+    async function leaveActivation(dismiss = false) {
         if (activationRequest.current) return;
         activationRequest.current = true;
         setBusy(true);
@@ -173,7 +155,12 @@ export default function Auth({ onLogin }) {
         try {
             await api('/activation', { method: 'DELETE' });
             setActivation(null);
-            switchMode('login');
+            if (dismiss) {
+                choose(null);
+                setAuthOpen(false);
+            } else {
+                switchMode('login');
+            }
         } catch (error) {
             setErr(error.message);
         } finally {
@@ -181,48 +168,28 @@ export default function Auth({ onLogin }) {
             setBusy(false);
         }
     }
+    function dismissAuth() {
+        if (busy) return;
+        if (activation) {
+            void leaveActivation(true);
+        } else {
+            choose(null);
+            setAuthOpen(false);
+        }
+    }
     const passwordMatchState = getPasswordMatchState(registrationPassword, confirmationPassword);
+    const authTitle = activation ? 'activation-heading' : !portal ? 'role-heading'
+        : mode === 'register' ? 'register-heading' : 'login-heading';
     return (
-        <div className="entry">
-            <header className="entry-header">
-                <Brand />
-                <span className="entry-header-note">Clinic Management &amp; Patient Portal</span>
-            </header>
-            <main className={`entry-stage ${activation || (mode === 'register' && portal) ? 'registration-stage' : ''}`}>
-                <div className="entry-backdrop" aria-hidden="true">
-                    <div>
-                        <span className="entry-eyebrow">CONNECTED PHYSIOTHERAPY CARE</span>
-                        <h2>
-                            Better care.
-                            <br />
-                            Clearer records.
-                        </h2>
-                        <p>
-                            Appointments, patient care and clinic finances in one organized
-                            workspace.
-                        </p>
-                    </div>
-                    <div className="entry-ghost">
-                        <div className="entry-ghost-bar" />
-                        <div className="entry-ghost-grid">
-                            <i />
-                            <i />
-                            <i />
-                        </div>
-                        <div className="entry-ghost-lines">
-                            <i />
-                            <i />
-                            <i />
-                            <i />
-                        </div>
-                    </div>
-                </div>
-                {activation ? (
+        <ClinicLanding authOpen={authOpen} authTitle={authTitle} authBusy={busy}
+            onOpenAuth={() => setAuthOpen(true)} onDismissAuth={dismissAuth}>
+            {authOpen && (
+                activation ? (
                     <section className="entry-login entry-register" aria-labelledby="activation-heading">
                         <div className="entry-login-head">
                             <div className="entry-mini-art"><Portrait /></div>
                             <span className="entry-eyebrow">PATIENT PORTAL</span>
-                            <h1 id="activation-heading">Create Your Password</h1>
+                            <h1 id="activation-heading" tabIndex={-1} data-auth-focus>Create Your Password</h1>
                             <p>Welcome, {activation.name}!</p>
                             <p className="muted">Create a personal password before accessing your patient account.</p>
                         </div>
@@ -249,46 +216,31 @@ export default function Auth({ onLogin }) {
                                 Show password
                             </label>
                             <button className="btn" disabled={busy}>{busy ? 'Saving password…' : 'Save Password & Continue'}</button>
-                            <button className="btn outline" type="button" disabled={busy} onClick={leaveActivation}>Back to Sign In</button>
+                            <button className="btn outline" type="button" disabled={busy} onClick={() => leaveActivation()}>Back to Sign In</button>
                         </form>
                     </section>
                 ) : !portal ? (
                     <section className="role-dialog" aria-labelledby="role-heading">
                         <span className="entry-eyebrow">WELCOME TO SPINE &amp; MOTION</span>
                         <h1 id="role-heading">Which one are you?</h1>
-                        <p className="entry-intro">
-                            Choose how you would like to access the clinic.
-                        </p>
+                        <p className="entry-intro" id="role-intro">Choose how you would like to access the clinic.</p>
                         <div className="role-options">
                             <div className="role-option">
                                 <Portrait />
-                                <button
-                                    className="btn role-button"
-                                    onClick={() => choose('patient')}
-                                >
+                                <button className="btn role-button" type="button" data-auth-focus onClick={() => choose('patient')}>
                                     I’m a patient <span aria-hidden="true">→</span>
                                 </button>
-                                <p>
-                                    Book appointments, view exercises and stay connected with your
-                                    therapist.
-                                </p>
+                                <p>Book appointments, view exercises and stay connected with your therapist.</p>
                             </div>
                             <div className="role-option">
                                 <Portrait clinic />
-                                <button
-                                    className="btn role-button"
-                                    onClick={() => choose('clinic')}
-                                >
+                                <button className="btn role-button" type="button" onClick={() => choose('clinic')}>
                                     I’m clinic personnel <span aria-hidden="true">→</span>
                                 </button>
-                                <p>
-                                    For the physical therapist, clinic owner and authorized staff.
-                                </p>
+                                <p>For the physical therapist, clinic owner and authorized staff.</p>
                             </div>
                         </div>
-                        <div className="entry-footer-note">
-                            Private clinic workspace · Authorized accounts only
-                        </div>
+                        <div className="entry-footer-note">Private clinic workspace · Authorized accounts only</div>
                     </section>
                 ) : mode === 'login' ? (
                     <section className="entry-login" aria-labelledby="login-heading">
@@ -318,6 +270,7 @@ export default function Auth({ onLogin }) {
                                 Username
                                 <input
                                     name="username"
+                                    data-auth-focus
                                     autoComplete="username"
                                     required
                                     disabled={busy}
@@ -379,7 +332,7 @@ export default function Auth({ onLogin }) {
                             <span className="entry-eyebrow">
                                 {portal === 'patient' ? 'PATIENT PORTAL' : 'CLINIC WORKSPACE'}
                             </span>
-                            <h1 id="register-heading">
+                            <h1 id="register-heading" tabIndex={-1} data-auth-focus>
                                 {portal === 'patient'
                                     ? 'Create patient account'
                                     : 'Create staff account'}
@@ -590,11 +543,8 @@ export default function Auth({ onLogin }) {
                             </button>
                         </form>
                     </section>
-                )}
-            </main>
-            <footer className="entry-site-footer">
-                Spine &amp; Motion Physiotherapy · Palo, Leyte, Philippines
-            </footer>
-        </div>
+                )
+            )}
+        </ClinicLanding>
     );
 }

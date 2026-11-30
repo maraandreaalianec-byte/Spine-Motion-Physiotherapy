@@ -55,7 +55,8 @@ async function verify() {
         const session = await open();
         const { page } = session;
         await page.goto('/');
-        await page.getByRole('button', { name: /clinic personnel/ }).click();
+        await page.getByRole('banner').getByRole('button', { name: 'Book an Appointment' }).click();
+        await page.getByRole('dialog').getByRole('button', { name: /I.m clinic personnel/ }).click();
         await page.getByLabel('Username', { exact: true }).fill(username);
         await page.getByLabel('Password', { exact: true }).fill(secret);
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();

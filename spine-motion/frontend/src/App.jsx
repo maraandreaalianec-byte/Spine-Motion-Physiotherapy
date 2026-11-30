@@ -6,6 +6,7 @@ import Layout from './components/Layout';
 import Messages from './pages/Messages';
 import Dashboard from './pages/Dashboard';
 import Records from './pages/Records';
+import Expenses from './pages/Expenses';
 import TreatmentNotes from './pages/TreatmentNotes';
 import Reports from './pages/Reports';
 import Profile from './pages/Profile';
@@ -115,6 +116,7 @@ export default function App() {
                 path={'/' + m}
                 element={m === 'messages' ? <Messages user={user}/> : m === 'notes'
                     ? <TreatmentNotes user={user} refreshAccess={refreshAccount}/>
+                    : m === 'expenses' ? <Expenses user={user}/>
                     : m === 'patients' && patient
                         ? <>
                             <AccountProfile user={user} onProfileUpdated={refreshAccount}/>
