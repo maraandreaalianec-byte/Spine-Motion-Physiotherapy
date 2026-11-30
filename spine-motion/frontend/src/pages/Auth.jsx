@@ -4,25 +4,12 @@ import { getPasswordMatchState } from '../services/passwordMatch';
 
 function Brand() {
     return (
-        <div
-            className="entry-brand"
-            style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "10px"
-            }}
-        >
+        <div className="entry-brand">
             <img
                 src="/favicon.png"
                 alt="Spine & Motion Logo"
-                style={{
-                    width: "45px",
-                    height: "45px",
-                    objectFit: "contain",
-                    flexShrink: 0
-                }}
+                className="clinic-logo"
             />
-
             <span>
                 <strong>Spine &amp; Motion</strong>
                 <small>PHYSIOTHERAPY</small>

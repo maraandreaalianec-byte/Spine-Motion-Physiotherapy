@@ -31,7 +31,7 @@ function Actions({ label, open, toggle, close, children }) {
             }
         }}>
         <button type="button" className="btn outline message-actions-toggle" aria-label={label}
-            aria-expanded={open} onClick={toggle} ref={button}>?</button>
+            aria-expanded={open} onClick={toggle} ref={button}>⋯</button>
         {open && <div className="message-actions-options" role="group" aria-label={label}>{children}</div>}
     </div>;
 }
@@ -70,7 +70,7 @@ function DeletionDialog({ operation, change, close, submit, busy, error }) {
             <button type="button" className="btn outline" onClick={close} disabled={busy}>Cancel</button>
             <button type="button" className="btn danger" disabled={busy}
                 onClick={final ? submit : () => change({ ...operation, step: 2 })}>
-                {busy ? 'Deleting?' : final ? 'Confirm Delete' : 'Delete'}
+                {busy ? 'Deleting…' : final ? 'Confirm Delete' : 'Delete'}
             </button>
         </div>
     </Modal>;
@@ -349,7 +349,7 @@ export default function Messages({ user }) {
                             onClick={() => openOperation({ kind: 'conversation', step: 1 })}><TrashIcon/> Delete Conversation</button>)}
                 </div>
                 <div className="thread" ref={threadRef}>
-                    {loading && !thread.length ? <p className="empty">Loading?</p> : thread.map(m => <div
+                    {loading && !thread.length ? <p className="empty">Loading…</p> : thread.map(m => <div
                         className={'message-group ' + (m.owned ? 'mine' : '')}
                         data-message-id={m.id} key={m.id}>
                         <div className="message-bubble-row">
@@ -377,7 +377,7 @@ export default function Messages({ user }) {
                         : patient ? 'This conversation is unavailable.' : 'Select a patient to start a conversation.'}</p>}
                 </div>
                 {writable && hasRecipient && <form className="toolbar" onSubmit={send}>
-                    <input aria-label="Message" placeholder="Write a message?" value={text}
+                    <input aria-label="Message" placeholder="Write a message…" value={text}
                         onChange={event => setText(event.target.value)}/>
                     <button className="btn" disabled={busy || !text.trim()}>Send</button>
                 </form>}
@@ -394,7 +394,7 @@ export default function Messages({ user }) {
                 {operationError && <p className="error" role="alert">{operationError}</p>}
                 <div className="formactions">
                     <button type="button" className="btn outline" onClick={closeOperation} disabled={busy}>Cancel</button>
-                    <button className="btn" disabled={busy || !operation.text.trim()}>{busy ? 'Saving?' : 'Save Changes'}</button>
+                    <button className="btn" disabled={busy || !operation.text.trim()}>{busy ? 'Saving…' : 'Save Changes'}</button>
                 </div>
             </form>
         </Modal>}

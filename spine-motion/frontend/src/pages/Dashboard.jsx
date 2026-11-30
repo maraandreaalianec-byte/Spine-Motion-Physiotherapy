@@ -94,12 +94,12 @@ export default function Dashboard({ user }) {
                 </section>}
                 {patient ? <section className="card">
                     <h2>My care</h2>
-                    <div className="stack">
+                    <div className="quick-care-grid">
                         <Link className="btn outline" to="/patients">My profile</Link>
-                        <Link className="btn outline" to="/appointments">Appointment history and requests</Link>
-                        <Link className="btn outline" to="/programs">{get('programs').length ? 'View assigned exercises' : 'No assigned exercises yet'}</Link>
-                        <Link className="btn outline" to="/messages">{get('messages').length ? 'View messages' : 'No messages yet · Contact clinic'}</Link>
-                        <Link className="btn outline" to="/bills">{unpaid.length ? 'View bills' : 'No outstanding bills'}</Link>
+                        <Link className="btn outline" to="/appointments">Appointments</Link>
+                        <Link className="btn outline" to="/programs">{get('programs').length ? 'My exercises' : 'No exercises yet'}</Link>
+                        <Link className="btn outline" to="/messages">{get('messages').length ? 'Messages' : 'Contact clinic'}</Link>
+                        <Link className="btn outline" to="/bills">{unpaid.length ? 'View bills' : 'Bills (All paid)'}</Link>
                         <Link className="btn outline" to="/payments">Payment history</Link>
                     </div>
                 </section> : (['bills', 'expenses', 'recurring', 'alerts'].some(allowed)) && <section className="card">
@@ -117,7 +117,7 @@ export default function Dashboard({ user }) {
                             </Link>
                         </div>}
                         {allowed('recurring') && get('recurring').filter(x => x.next_due <= date).map(row => <div className="listrow" key={row.id}>
-                            <span>{row.description} due</span><Link to="/recurring">Review</Link>
+                            <span>{row.description} due</span><Link to="/recurring" className="btn outline">Review</Link>
                         </div>)}
                         {allowed('alerts') && <Link className="btn outline" to="/alerts">View clinic alerts</Link>}
                     </div>

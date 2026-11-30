@@ -5,7 +5,7 @@ import { noteDate } from '../services/treatmentNotes';
 export function ExerciseVideo({ url, label = 'Watch Video', empty = 'Not provided' }) {
     if (!url?.trim() || !isValidExerciseVideoUrl(url)) return empty;
     return <a className="btn outline exercise-video" href={url.trim()} target="_blank" rel="noopener noreferrer">
-        <span aria-hidden="true">\u25B6</span> {label}
+        <span aria-hidden="true">{'\u25B6'}</span> {label}
     </a>;
 }
 
