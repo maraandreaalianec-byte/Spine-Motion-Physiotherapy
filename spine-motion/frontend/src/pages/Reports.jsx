@@ -7,6 +7,7 @@ import { billingTotals } from '../services/billForm';
 import { paymentCents, paymentDecimal, paymentPeso } from '../services/paymentForm';
 import { groupCents, incomeCentsRows, sumCents } from '../services/financialReport';
 import { formatDateOnly } from '../services/dateTimeFormatting';
+import { expenseCategoryStatus } from '../services/expenseCategoryStatus';
 
 export default function Reports({ user }) {
     const { data, error, loading, refresh } = useData(['/records/income', '/records/expenses', '/records/bills', '/records/categories']);
@@ -92,7 +93,8 @@ export default function Reports({ user }) {
                     onChange={event => setExpenseCategory(event.target.value)}>
                     <option value="">All categories</option>
                     {get('categories').map(category => <option key={category.id} value={category.id}>
-                        {category.name}{category.active === false ? ' (inactive)' : ''}
+                        {category.name}{expenseCategoryStatus(category) !== 'Active'
+                            ? ` (${expenseCategoryStatus(category)})` : ''}
                     </option>)}
                 </select></label>}
                 <div className="report-actions">

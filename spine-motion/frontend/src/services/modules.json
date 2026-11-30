@@ -497,6 +497,13 @@
                 "label": "Category name",
                 "type": "text",
                 "required": true
+            },
+            {
+                "key": "status",
+                "label": "Status",
+                "type": "select",
+                "ref": "Active,Overdue,Due Soon,Upcoming,Inactive,Ended,Archived",
+                "required": false
             }
         ],
         "patient": false

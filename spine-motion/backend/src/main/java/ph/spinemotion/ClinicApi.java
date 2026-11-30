@@ -1628,8 +1628,16 @@ public class ClinicApi {
         }
     }
 
+    private String requireExpenseCategoryStatus(Object value) {
+        try {
+            return ExpenseCategoryStatus.require(value);
+        } catch (IllegalArgumentException e) {
+            throw bad("Choose a valid expense category status.");
+        }
+    }
+
     private void requireActiveExpenseCategory(Object categoryId) {
-        if (db.queryForList("SELECT id FROM categories WHERE id=? AND active FOR SHARE", categoryId).isEmpty()) {
+        if (db.queryForList("SELECT id FROM categories WHERE id=? AND status='Active' FOR SHARE", categoryId).isEmpty()) {
             throw bad("Select an active expense category.");
         }
     }
@@ -2266,7 +2274,22 @@ public class ClinicApi {
         }
         if (t.equals("exercises")) validateExerciseLibraryRecord(v, null);
         if (t.equals("services")) ensureUniqueServiceName(v, null);
-        if (t.equals("categories")) ensureUniqueExpenseCategory(v, null, -1);
+        if (t.equals("categories")) {
+            ensureUniqueExpenseCategory(v, null, -1);
+            String status = b.containsKey("status")
+                ? requireExpenseCategoryStatus(v.get("status"))
+                : b.containsKey("active") && b.get("active") instanceof Boolean active
+                    ? ExpenseCategoryStatus.fromActive(active) : ExpenseCategoryStatus.ACTIVE;
+            if (b.containsKey("active") && !(b.get("active") instanceof Boolean)) {
+                throw bad("Choose a valid expense category status.");
+            }
+            if (b.containsKey("status") && b.containsKey("active")
+                && ((Boolean) b.get("active")) != ExpenseCategoryStatus.isAvailable(status)) {
+                throw bad("Expense category status and availability must match.");
+            }
+            v.put("status", status);
+            v.put("active", ExpenseCategoryStatus.isAvailable(status));
+        }
         if (t.equals("recurring")) {
             requireActiveExpenseCategory(v.get("category_id"));
             LocalDate firstDue = Objects.requireNonNull(localDate(v.get("next_due")));
@@ -2452,9 +2475,24 @@ public class ClinicApi {
         }
         if (t.equals("categories")) {
             ensureUniqueExpenseCategory(v, old.get("name"), rid);
-            if (b.containsKey("active")) {
-                if (!(b.get("active") instanceof Boolean active)) throw bad("Choose a valid category status.");
-                v.put("active", active);
+            if (b.containsKey("status") || b.containsKey("active")) {
+                String status;
+                if (b.containsKey("status")) {
+                    status = requireExpenseCategoryStatus(v.get("status"));
+                } else {
+                    if (!(b.get("active") instanceof Boolean active)) {
+                        throw bad("Choose a valid expense category status.");
+                    }
+                    status = ExpenseCategoryStatus.fromActive(active);
+                }
+                if (b.containsKey("active")) {
+                    if (!(b.get("active") instanceof Boolean active)
+                        || active != ExpenseCategoryStatus.isAvailable(status)) {
+                        throw bad("Expense category status and availability must match.");
+                    }
+                }
+                v.put("status", status);
+                v.put("active", ExpenseCategoryStatus.isAvailable(status));
             }
         }
         if (t.equals("recurring")) {

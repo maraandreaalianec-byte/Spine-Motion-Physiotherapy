@@ -233,8 +233,13 @@ async function verify() {
         const unusedCategory = 'Unused Clinic Category ' + tag;
         await page.getByRole('button', { name: '+ Add category', exact: true }).click();
         await dialog(page).getByLabel('Category name').fill(unusedCategory);
+        const addStatus = dialog(page).getByLabel('Status', { exact: true });
+        assert.deepEqual(await addStatus.locator('option').allTextContents(),
+            ['Active', 'Overdue', 'Due Soon', 'Upcoming', 'Inactive', 'Ended', 'Archived']);
+        assert.equal(await addStatus.inputValue(), 'Active');
         await dialog(page).getByRole('button', { name: 'Save category', exact: true }).click();
         await page.getByRole('status').filter({ hasText: 'Category added.' }).waitFor();
+        assert.equal((await api(owner, categories)).find(category => category.name === unusedCategory).status, 'Active');
         await categoryRow(unusedCategory).getByRole('button', { name: `More actions for ${unusedCategory}` }).click();
         await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
         await dialog(page).getByRole('button', { name: 'Delete category', exact: true }).click();
@@ -243,10 +248,21 @@ async function verify() {
         await categoryRow(testCategory).getByRole('button', { name: `More actions for ${testCategory}` }).click();
         await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
         await dialog(page).getByLabel('Category name').fill(renamed);
+        const editStatus = dialog(page).getByLabel('Status', { exact: true });
+        assert.deepEqual(await editStatus.locator('option').allTextContents(),
+            ['Active', 'Overdue', 'Due Soon', 'Upcoming', 'Inactive', 'Ended', 'Archived']);
+        assert.equal(await editStatus.inputValue(), 'Active');
+        await editStatus.selectOption('Overdue');
         await dialog(page).getByRole('button', { name: 'Save category', exact: true }).click();
         await page.getByRole('status').filter({ hasText: 'Category updated.' }).waitFor();
+        assert.equal((await api(owner, categories)).find(category => category.name === renamed).status, 'Overdue');
+        await categoryRow(renamed).getByText('Overdue', { exact: true }).waitFor();
         await categoryRow(renamed).getByRole('button', { name: `More actions for ${renamed}` }).click();
         assert.equal(await page.getByRole('menuitem', { name: 'Delete', exact: true }).count(), 0);
+        await page.getByRole('menuitem', { name: 'Activate', exact: true }).click();
+        await page.getByRole('status').filter({ hasText: 'Category activated.' }).waitFor();
+        await categoryRow(renamed).getByText('Active', { exact: true }).waitFor();
+        await categoryRow(renamed).getByRole('button', { name: `More actions for ${renamed}` }).click();
         await page.getByRole('menuitem', { name: 'Deactivate', exact: true }).click();
         await page.getByRole('status').filter({ hasText: 'Category deactivated.' }).waitFor();
         await categoryRow(renamed).getByText('Inactive', { exact: true }).waitFor();

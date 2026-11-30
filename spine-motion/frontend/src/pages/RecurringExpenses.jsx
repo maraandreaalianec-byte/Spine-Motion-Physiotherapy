@@ -7,6 +7,7 @@ import { api, today } from '../services/api';
 import { canView, canWrite } from '../services/permissions';
 import { formatPaymentDate, paymentCents, paymentDecimal, paymentPeso } from '../services/paymentForm';
 import { estimatedMonthlyCents, recurringFrequencies, recurringStatus, unpaidOccurrenceDates } from '../services/recurringSchedule';
+import { expenseCategoryStatus, isExpenseCategoryAvailable } from '../services/expenseCategoryStatus';
 
 const recurringPath = '/records/recurring';
 const expensesPath = '/records/expenses';
@@ -141,7 +142,7 @@ export default function RecurringExpenses({ user }) {
         const amount = paymentCents(form.amount);
         const unchangedCategory = form.id && String(form.category_id) === form.originalCategoryId;
         if (!form.category_id || (!unchangedCategory && !categories.some(category => String(category.id) === String(form.category_id)
-            && category.active !== false))) {
+            && isExpenseCategoryAvailable(category)))) {
             setErrorMessage('Select an active expense category.');
             return;
         }
@@ -253,7 +254,8 @@ export default function RecurringExpenses({ user }) {
                                 onChange={event => { setCategoryFilter(event.target.value); setPage(1); }}>
                                 <option value="">All categories</option>
                                 {categories.map(category => <option key={category.id} value={category.id}>
-                                    {category.name}{category.active === false ? ' (inactive)' : ''}
+                                    {category.name}{expenseCategoryStatus(category) !== 'Active'
+                                        ? ` (${expenseCategoryStatus(category)})` : ''}
                                 </option>)}
                             </select>
                             <select aria-label="Filter by frequency" value={frequencyFilter}

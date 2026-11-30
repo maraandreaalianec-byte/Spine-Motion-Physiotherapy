@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Heading, Modal, Status, useData } from '../components/Common';
 import { api } from '../services/api';
 import { paymentCents, paymentPeso } from '../services/paymentForm';
+import { expenseCategoryStatus, expenseCategoryStatuses } from '../services/expenseCategoryStatus';
 import { canView, canViewReports, canWrite } from '../services/permissions';
 
 const categoriesPath = '/records/categories';
@@ -97,19 +98,21 @@ export default function ExpenseCategories({ user }) {
         if (totals) totals.recurringCount += 1;
     }
 
-    const activeCount = categories.filter(category => category.active !== false).length;
+    const activeCount = categories.filter(category => expenseCategoryStatus(category) === 'Active').length;
     const inactiveCount = categories.length - activeCount;
     const normalizedQuery = query.trim().toLowerCase();
     const rows = categories
         .filter(category => !normalizedQuery || category.name.toLowerCase().includes(normalizedQuery))
-        .filter(category => filter === 'all' || (filter === 'active') === (category.active !== false))
+        .filter(category => filter === 'all' || expenseCategoryStatus(category) === filter)
         .sort((left, right) => left.name.localeCompare(right.name));
 
     function openForm(category = null) {
         setNotice('');
         setActionError('');
         setFormError('');
-        setForm(category ? { id: category.id, name: category.name } : { name: '' });
+        setForm(category
+            ? { id: category.id, name: category.name, status: expenseCategoryStatus(category) }
+            : { name: '', status: 'Active' });
     }
 
     function closeForm() {
@@ -124,13 +127,17 @@ export default function ExpenseCategories({ user }) {
             setFormError('Enter a category name.');
             return;
         }
+        if (!expenseCategoryStatuses.includes(form.status)) {
+            setFormError('Choose a valid expense category status.');
+            return;
+        }
         inFlight.current = true;
         setBusy(true);
         setFormError('');
         try {
             await api(categoriesPath + (form.id ? '/' + form.id : ''), {
                 method: form.id ? 'PUT' : 'POST',
-                body: JSON.stringify({ name }),
+                body: JSON.stringify({ name, status: form.status }),
             });
             setForm(null);
             setNotice(form.id ? 'Category updated.' : 'Category added.');
@@ -145,6 +152,7 @@ export default function ExpenseCategories({ user }) {
 
     async function toggleCategory(category) {
         if (inFlight.current) return;
+        const status = expenseCategoryStatus(category) === 'Active' ? 'Inactive' : 'Active';
         inFlight.current = true;
         setBusy(true);
         setActionError('');
@@ -152,9 +160,9 @@ export default function ExpenseCategories({ user }) {
         try {
             await api(`${categoriesPath}/${category.id}`, {
                 method: 'PUT',
-                body: JSON.stringify({ active: category.active === false }),
+                body: JSON.stringify({ status }),
             });
-            setNotice(category.active === false ? 'Category activated.' : 'Category deactivated.');
+            setNotice(status === 'Active' ? 'Category activated.' : 'Category deactivated.');
             refresh();
         } catch (failure) {
             setActionError(failure.message);
@@ -213,9 +221,8 @@ export default function ExpenseCategories({ user }) {
                 <input aria-label="Search categories" placeholder="Search category names" value={query}
                     onChange={event => setQuery(event.target.value)}/>
                 <select aria-label="Filter categories" value={filter} onChange={event => setFilter(event.target.value)}>
-                    <option value="all">All categories</option>
-                    <option value="active">Active</option>
-                    <option value="inactive">Inactive</option>
+                    <option value="all">All statuses</option>
+                    {expenseCategoryStatuses.map(status => <option key={status} value={status}>{status}</option>)}
                 </select>
             </div>
             {error ? <div className="category-load-error" role="alert">
@@ -234,7 +241,7 @@ export default function ExpenseCategories({ user }) {
                             const totals = usage.get(String(category.id));
                             return <tr key={category.id}>
                                 <td><strong className="category-name">{category.name}</strong></td>
-                                <td><Status value={category.active === false ? 'Inactive' : 'Active'}/></td>
+                                <td><Status value={expenseCategoryStatus(category)}/></td>
                                 <td>{canViewExpenses ? <span className="category-activity">
                                     <strong>{totals.expenseCount}</strong>
                                     <small>{paymentPeso(totals.expenseTotal)} recorded</small>
@@ -277,7 +284,7 @@ export default function ExpenseCategories({ user }) {
                 <button type="button" role="menuitem" disabled={busy} onClick={() => {
                     closeCategoryMenu();
                     toggleCategory(openCategory);
-                }}>{openCategory.active === false ? 'Reactivate' : 'Deactivate'}</button>
+                }}>{expenseCategoryStatus(openCategory) === 'Active' ? 'Deactivate' : 'Activate'}</button>
             </>}
             {owner && !(canViewExpenses && (usage.get(String(openCategory.id))?.expenseCount > 0)
                 || canViewRecurring && (usage.get(String(openCategory.id))?.recurringCount > 0))
@@ -290,7 +297,7 @@ export default function ExpenseCategories({ user }) {
         {viewTarget && <Modal title="Expense category details" close={() => setViewTarget(null)} className="category-modal">
             <div className="category-view-heading">
                 <h3>{viewTarget.name}</h3>
-                <Status value={viewTarget.active === false ? 'Inactive' : 'Active'}/>
+                <Status value={expenseCategoryStatus(viewTarget)}/>
             </div>
             <dl className="category-view-details">
                 {canViewExpenses && <>
@@ -299,7 +306,7 @@ export default function ExpenseCategories({ user }) {
                 </>}
                 {canViewRecurring && <div><dt>Recurring schedules</dt><dd>{usage.get(String(viewTarget.id))?.recurringCount ?? 0}</dd></div>}
             </dl>
-            <p className="muted category-modal-intro">Inactive categories remain linked to historical records and are unavailable for new transactions.</p>
+            <p className="muted category-modal-intro">Only Active categories can be selected for new expense transactions. Other statuses retain historical records.</p>
             <div className="formactions"><button type="button" className="btn outline" onClick={() => setViewTarget(null)}>Close</button></div>
         </Modal>}
         {form && <Modal title={form.id ? 'Edit expense category' : 'Add expense category'} close={closeForm} className="category-modal">
@@ -309,6 +316,12 @@ export default function ExpenseCategories({ user }) {
                 <label className="field category-name-field">Category name
                     <input autoFocus required maxLength={255} value={form.name} disabled={busy}
                         onChange={event => setForm(current => ({ ...current, name: event.target.value }))}/>
+                </label>
+                <label className="field category-status-field">Status
+                    <select required value={form.status} disabled={busy}
+                        onChange={event => setForm(current => ({ ...current, status: event.target.value }))}>
+                        {expenseCategoryStatuses.map(status => <option key={status} value={status}>{status}</option>)}
+                    </select>
                 </label>
                 <div className="formactions">
                     <button type="button" className="btn outline" onClick={closeForm} disabled={busy}>Cancel</button>

@@ -1,6 +1,54 @@
 SET search_path TO spine_motion;
 
 ALTER TABLE categories ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE categories ADD COLUMN IF NOT EXISTS status VARCHAR(32);
+UPDATE categories
+SET status = CASE WHEN active THEN 'Active' ELSE 'Inactive' END
+WHERE status IS NULL;
+ALTER TABLE categories ALTER COLUMN status SET DEFAULT 'Active';
+ALTER TABLE categories ALTER COLUMN status SET NOT NULL;
+DO '
+BEGIN
+    UPDATE categories SET status = ''Inactive'', active = FALSE
+    WHERE status IN (''Draft'', ''Pending Review'', ''Suspended'', ''Retired'');
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = ''categories_status_allowed_check''
+          AND conrelid = ''spine_motion.categories''::regclass
+          AND position(''Overdue'' in pg_get_constraintdef(oid)) = 0
+    ) THEN
+        ALTER TABLE categories DROP CONSTRAINT categories_status_allowed_check;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = ''categories_status_allowed_check''
+          AND conrelid = ''spine_motion.categories''::regclass
+    ) THEN
+        ALTER TABLE categories ADD CONSTRAINT categories_status_allowed_check
+            CHECK (status IN (''Active'', ''Overdue'', ''Due Soon'', ''Upcoming'',
+                              ''Inactive'', ''Ended'', ''Archived''));
+    END IF;
+END
+';
+CREATE OR REPLACE FUNCTION spine_motion.sync_expense_category_status() RETURNS trigger
+LANGUAGE plpgsql SET search_path = spine_motion, pg_catalog AS '
+BEGIN
+    IF TG_OP = ''INSERT'' THEN
+        IF NEW.status IS NULL THEN
+            NEW.status := CASE WHEN COALESCE(NEW.active, TRUE) THEN ''Active'' ELSE ''Inactive'' END;
+        ELSIF NEW.status = ''Active'' AND NEW.active IS FALSE THEN
+            NEW.status := ''Inactive'';
+        END IF;
+        NEW.active := NEW.status = ''Active'';
+    ELSIF NEW.status IS DISTINCT FROM OLD.status THEN
+        NEW.active := NEW.status = ''Active'';
+    ELSIF NEW.active IS DISTINCT FROM OLD.active THEN
+        NEW.status := CASE WHEN NEW.active THEN ''Active'' ELSE ''Inactive'' END;
+    END IF;
+    RETURN NEW;
+END';
+CREATE OR REPLACE TRIGGER expense_category_status_sync BEFORE INSERT OR UPDATE ON categories
+    FOR EACH ROW EXECUTE FUNCTION spine_motion.sync_expense_category_status();
 CREATE INDEX IF NOT EXISTS categories_normalized_name_idx ON categories(lower(btrim(name)));
 -- Enforce uniqueness for new names without renaming or merging pre-existing categories.
 CREATE OR REPLACE FUNCTION spine_motion.check_expense_category_name() RETURNS trigger

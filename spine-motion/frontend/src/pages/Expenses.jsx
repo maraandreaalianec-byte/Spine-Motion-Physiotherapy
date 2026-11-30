@@ -7,6 +7,7 @@ import { api, today } from '../services/api';
 import { canView, canWrite } from '../services/permissions';
 import { formatPaymentDate, paymentCents, paymentPeso } from '../services/paymentForm';
 import { sumCents } from '../services/financialReport';
+import { expenseCategoryStatus, isExpenseCategoryAvailable } from '../services/expenseCategoryStatus';
 
 const expensePath = '/records/expenses';
 const categoryPath = '/records/categories';
@@ -114,7 +115,7 @@ export default function Expenses({ user }) {
         return perform(async () => {
             const { id, category_id, description, payee, amount, transaction_date, payment_method, reference_no, notes,
                 recurring_id, recurring_due_date, request_id } = form;
-            if (!String(category_id) || (!categories.some(row => String(row.id) === String(category_id) && row.active !== false)
+            if (!String(category_id) || (!categories.some(row => String(row.id) === String(category_id) && isExpenseCategoryAvailable(row))
                 && String(form.originalCategoryId) !== String(category_id))) throw new Error('Select an active expense category.');
             if ((paymentCents(amount) ?? 0n) <= 0n) throw new Error('Enter an amount greater than zero with up to two decimal places.');
             const values = { category_id, description, payee, amount, transaction_date, payment_method, reference_no, notes,
@@ -138,7 +139,7 @@ export default function Expenses({ user }) {
         return perform(async () => {
             const name = categoryName.trim();
             const { id } = await api(categoryPath, { method: 'POST', body: JSON.stringify({ name }) });
-            setNewCategory({ id, name, active: true });
+            setNewCategory({ id, name, status: 'Active', active: true });
             setForm(current => ({ ...current, category_id: String(id) }));
             setCategoryName(null);
             refreshCatalog();
@@ -165,7 +166,8 @@ export default function Expenses({ user }) {
                     onChange={event => setFilters({ ...filters, search: event.target.value })}/>
                 <select aria-label="Filter by expense category" value={filters.category} onChange={event => setFilters({ ...filters, category: event.target.value })}>
                     <option value="">All categories</option>
-                    {categories.map(row => <option key={row.id} value={row.id}>{row.name}{row.active === false ? ' (inactive)' : ''}</option>)}
+                    {categories.map(row => <option key={row.id} value={row.id}>{row.name}
+                        {expenseCategoryStatus(row) !== 'Active' ? ` (${expenseCategoryStatus(row)})` : ''}</option>)}
                 </select>
                 <input type="date" aria-label="Start date" value={filters.start} onChange={event => setFilters({ ...filters, start: event.target.value })}/>
                 <input type="date" aria-label="End date" value={filters.end} onChange={event => setFilters({ ...filters, end: event.target.value })}/>

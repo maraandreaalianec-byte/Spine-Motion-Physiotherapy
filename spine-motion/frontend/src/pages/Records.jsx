@@ -22,6 +22,7 @@ import PaymentReceipt, { BillReceipts, receiptMoney } from '../components/Paymen
 import { FinanceDetails } from '../components/FinanceFields';
 import { billChargeRows } from '../services/billForm';
 import { formatPaymentDate, paymentBillLabel, paymentCents, paymentMethodLabel, paymentPeso } from '../services/paymentForm';
+import { expenseCategoryStatus } from '../services/expenseCategoryStatus';
 import { ExerciseField, ExerciseVideo, exerciseDetailFields } from '../components/ExerciseDetails';
 import StaffAccessNotice from '../components/StaffAccessNotice';
 import { OTHERS_OPTION, exerciseDefaults, filterExerciseOptions, isValidExerciseVideoUrl, prescriptionKeys, uniqueExercises } from '../services/exerciseLibrary';
@@ -327,7 +328,10 @@ export default function Records({ module, user, refreshAccess }) {
         setBusy(true);
         setErr('');
         try {
-            await api('/records/categories/' + row.id, { method: 'PUT', body: JSON.stringify({ active: !row.active }) });
+            await api('/records/categories/' + row.id, {
+                method: 'PUT',
+                body: JSON.stringify({ status: expenseCategoryStatus(row) === 'Active' ? 'Inactive' : 'Active' }),
+            });
             refresh();
         } catch (failure) {
             setErr(failure.message);
@@ -579,7 +583,8 @@ export default function Records({ module, user, refreshAccess }) {
                         {visible.map(f => <td key={f.key}>
                             {module === 'income' && f.key === 'amount' ? receiptMoney(r.amount)
                                 : module === 'income' && f.key === 'payment_method' ? (r.payment_method ? paymentMethodLabel(r.payment_method) : '—')
-                                : ['services', 'categories'].includes(module) && f.key === 'status' ? <Status value={r.active ? 'Active' : 'Inactive'}/>
+                                : module === 'categories' && f.key === 'status' ? <Status value={expenseCategoryStatus(r)}/>
+                                : module === 'services' && f.key === 'status' ? <Status value={r.active ? 'Active' : 'Inactive'}/>
                                 : f.key === 'name' && (module === 'patients' || module === 'users')
                                 ? <span className="avatar-name"><UserAvatar user={r}
                                     accountId={module === 'users' ? r.id : r.profile_user_id} size="message"/>{r.name}</span>
@@ -613,7 +618,9 @@ export default function Records({ module, user, refreshAccess }) {
                                 {module === 'services' && owner && r.active && <button type="button" className="btn danger"
                                     disabled={deleteBusy} onClick={() => del(r)}>Deactivate</button>}
                                 {module === 'categories' && writable && <button type="button" className="btn outline"
-                                    disabled={busy} onClick={() => changeCategoryStatus(r)}>{r.active ? 'Deactivate' : 'Activate'}</button>}
+                                    disabled={busy} onClick={() => changeCategoryStatus(r)}>
+                                    {expenseCategoryStatus(r) === 'Active' ? 'Deactivate' : 'Activate'}
+                                </button>}
                                 {module === 'recurring' && r.next_due <= today() && writable && canWrite(user, 'expenses') &&
                                     <Link to="/expenses" state={{ expenseOccurrence: r }} className="btn outline">Record Due Expense</Link>}
                                 {module === 'appointments' && treatmentNoteAction(r)}

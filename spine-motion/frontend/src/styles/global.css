@@ -3010,6 +3010,32 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     border-color: #d7ded4;
 }
 
+.expense-categories-page .pill.ended,
+.expense-categories-page .pill.archived,
+.expense-categories-page .pill.inactive {
+    color: #526353;
+    background: #f2f4f0;
+    border-color: #d7ded4;
+}
+
+.expense-categories-page .pill.due-soon {
+    color: #795b1e;
+    background: #fbf5e8;
+    border-color: #ebdab0;
+}
+
+.expense-categories-page .pill.overdue {
+    color: #9c3939;
+    background: #fbebeb;
+    border-color: #e8c1c1;
+}
+
+.expense-categories-page .pill.upcoming {
+    color: #365f46;
+    background: #edf4eb;
+    border-color: #c8dabf;
+}
+
 .category-activity {
     display: grid;
     gap: 1px;
@@ -3157,8 +3183,22 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     font-size: 13px;
 }
 
-.category-modal .category-name-field {
-    margin-bottom: 18px;
+.category-modal form {
+    display: grid;
+    gap: 14px;
+}
+
+.category-modal form .category-modal-intro {
+    margin: 0;
+}
+
+.category-modal .category-name-field,
+.category-modal .category-status-field {
+    margin: 0;
+}
+
+.category-modal form .formactions {
+    margin-top: 2px;
 }
 
 @media (max-width: 760px) {

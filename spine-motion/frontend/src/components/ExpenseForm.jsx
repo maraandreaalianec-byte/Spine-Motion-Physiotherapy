@@ -2,12 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import SearchablePicker from './SearchablePicker';
 import { FinanceField } from './FinanceFields';
 import { formatPaymentDate, paymentCents, paymentMethodLabel, paymentPeso } from '../services/paymentForm';
+import { expenseCategoryStatus } from '../services/expenseCategoryStatus';
 import modules from '../services/modules.json';
 
 const methods = modules.expenses.fields.find(field => field.key === 'payment_method').ref.split(',');
 
 export function ExpenseCategoryPicker({ categories, value, keepCategoryId, onSelect, loading, error, disabled }) {
-    const items = categories.filter(category => category.active !== false || String(category.id) === String(keepCategoryId));
+    const items = categories.filter(category => expenseCategoryStatus(category) === 'Active'
+        || String(category.id) === String(keepCategoryId));
     const selected = items.find(category => String(category.id) === String(value));
     return <SearchablePicker label="Category" required placeholder="Select expense category..."
         items={items} value={String(value ?? '')} selectedLabel={selected?.name || ''}
