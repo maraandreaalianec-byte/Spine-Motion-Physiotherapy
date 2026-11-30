@@ -74,7 +74,7 @@ Open http://localhost:5173. Vite proxies `/api` to `http://127.0.0.1:8080`. Keep
 ## 5. Verify accounts and persistence
 
 - Clinic personnel: sign in with the existing owner credentials. Staff registration requires valid owner credentials; the owner can also manage users and staff permissions from the clinic dashboard.
-- Staff can open **Profile** from the account section to view their account details, upload or remove their profile picture, and change their password. Profile pictures are kept in the private `spine_motion.user_profile_pictures` table and are served through the authenticated Java API.
+- Patient, Staff, and Owner accounts can open **Profile** from the account section to view their account details, upload or remove their profile picture, and change their password. Patient account settings are integrated into the existing **My Profile** page, preserving its patient record details. Profile pictures are kept in the private `spine_motion.user_profile_pictures` table and are served through the authenticated Java API.
 - Patient: register a fictional patient on a disposable test database, confirm consent and password confirmation, then verify the Patient Dashboard appears. Logout, login again, refresh the page and check `/api/me`.
 - The account and patient record are inserted together in a database transaction. Passwords are BCrypt hashes. A duplicate username or other integrity failure rolls back the transaction.
 - Use Supabase SQL Editor with `docs/verify-accounts.sql` to check accounts, patient links, appointments, payments, income, expenses and permissions. Custom accounts will not appear under Supabase Authentication > Users; they are in `spine_motion.users`.

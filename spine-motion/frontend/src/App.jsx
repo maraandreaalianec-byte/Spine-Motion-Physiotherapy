@@ -9,8 +9,8 @@ import Records from './pages/Records';
 import TreatmentNotes from './pages/TreatmentNotes';
 import Reports from './pages/Reports';
 import Profile from './pages/Profile';
-import StaffProfile from './pages/StaffProfile';
-import { Audit, Imports, Password, StaffPermissions } from './pages/Admin';
+import AccountProfile from './pages/AccountProfile';
+import { Audit, Imports, StaffPermissions } from './pages/Admin';
 import Auth from './pages/Auth';
 import { canView, canViewReports } from './services/permissions';
 export default function App() {
@@ -92,7 +92,7 @@ export default function App() {
     const allowed = Object.keys(modules).filter(module => canView(user, module));
     // Remount protected pages when a role or permission set changes.
     const accessKey = JSON.stringify([user.id, user.role, user.permissions, user.clinical_notes_access]);
-    const refreshStaffAccess = () => refreshAccess(true);
+    const refreshAccount = () => refreshAccess(true);
     return <Layout key={accessKey} user={user} onLogout={async () => {
         pendingAccess.current?.controller.abort();
         pendingAccess.current = null;
@@ -114,16 +114,19 @@ export default function App() {
                 key={m}
                 path={'/' + m}
                 element={m === 'messages' ? <Messages user={user}/> : m === 'notes'
-                    ? <TreatmentNotes user={user} refreshAccess={refreshStaffAccess}/>
-                    : <Records key={m} module={m} user={user} refreshAccess={refreshStaffAccess}/>}
+                    ? <TreatmentNotes user={user} refreshAccess={refreshAccount}/>
+                    : m === 'patients' && patient
+                        ? <>
+                            <AccountProfile user={user} onProfileUpdated={refreshAccount}/>
+                            <Records key={m} module={m} user={user} refreshAccess={refreshAccount}/>
+                        </>
+                        : <Records key={m} module={m} user={user} refreshAccess={refreshAccount}/>}
             />)}
             {!patient && canView(user, 'patients') && <Route path="/patients/:id" element={<Profile user={user}/>}/>}
-            <Route path="/profile" element={user.role === 'STAFF'
-                ? <StaffProfile user={user} onProfileUpdated={refreshStaffAccess}/>
-                : <Navigate to="/" replace/>}/>
-            <Route path="/password" element={user.role === 'STAFF'
-                ? <Navigate to="/profile" replace/>
-                : <Password />}/>
+            <Route path="/profile" element={patient
+                ? <Navigate to="/patients" replace/>
+                : <AccountProfile user={user} onProfileUpdated={refreshAccount}/>}/>
+            <Route path="/password" element={<Navigate to={patient ? '/patients' : '/profile'} replace/>}/>
             {canViewReports(user) && <Route path="/reports" element={<Reports user={user}/>}/>}
             {owner && <>
                 <Route path="/permissions" element={<StaffPermissions />}/>

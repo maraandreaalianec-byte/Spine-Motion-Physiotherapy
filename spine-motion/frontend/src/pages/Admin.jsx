@@ -46,36 +46,6 @@ export function Audit() {
         </section>
     </>;
 }
-export function Password() {
-    const [msg, setMsg] = useState(''), [error, setError] = useState('');
-    return <>
-        <Heading title="Change password"/>
-        <form
-                className="card stack"
-                style={{ maxWidth: 560 }}
-                onSubmit={async (e) => {
-        e.preventDefault();
-        const f = e.target;
-        try {
-            await api('/password', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(f))) });
-            setMsg('Password updated.');
-            setError('');
-            f.reset();
-        }
-        catch (e) {
-            setError(e.message);
-            setMsg('');
-        }
-    }}
-            >
-            {error && <p className="error">{error}</p>}
-            {msg && <p className="notice">{msg}</p>}
-            <label>Current password<input name="current" type="password" required/></label>
-            <label>New password<input name="password" type="password" minLength={12} required/></label>
-            <button className="btn">Update password</button>
-        </form>
-    </>;
-}
 export function Imports() {
     const [type, setType] = useState('patients'), [rows, setRows] = useState([]), [errors, setErrors] = useState([]), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false);
     const selection = useRef(0);

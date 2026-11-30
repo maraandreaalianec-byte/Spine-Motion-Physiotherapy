@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Heading } from '../components/Common';
+import { Heading, useData } from '../components/Common';
 import UserAvatar from '../components/UserAvatar';
 import { api } from '../services/api';
 import { getPasswordMatchState } from '../services/passwordMatch';
@@ -31,7 +31,10 @@ function PasswordField({ id, label, value, onChange, visible, onToggle, autoComp
     </div>;
 }
 
-export default function StaffProfile({ user, onProfileUpdated }) {
+export default function AccountProfile({ user, onProfileUpdated }) {
+    const patientRecordsPath = '/records/patients';
+    const { data: patientData } = useData(user.role === 'PATIENT' ? [patientRecordsPath] : []);
+    const patientRecord = (patientData[patientRecordsPath] || [])[0];
     const pictureInput = useRef(null);
     const [selectedPicture, setSelectedPicture] = useState(null);
     const [previewUrl, setPreviewUrl] = useState('');
@@ -169,15 +172,15 @@ export default function StaffProfile({ user, onProfileUpdated }) {
     }
 
     const contactInformation = [
-        ['Full Name', user.name],
+        ['Full Name', user.name || patientRecord?.name],
         ['Username', user.username],
-        ['Email Address', user.email || user.email_address],
-        ['Contact Number', user.contact_number || user.phone],
+        ['Email Address', user.email || user.email_address || patientRecord?.email],
+        ['Contact Number', user.contact_number || user.phone || patientRecord?.mobile],
         ['Account Role', formatAccountRole(user.role)],
     ];
 
     return <>
-        <Heading title="Profile" description="Manage your account details, profile picture, and password." />
+        <Heading title="Profile" description="View your account details, manage your profile picture, and change your password." />
         <div className="staff-profile-grid">
             <section className="card staff-profile-picture-card" aria-labelledby="profile-picture-title">
                 <div>
@@ -222,7 +225,7 @@ export default function StaffProfile({ user, onProfileUpdated }) {
                     </div>)}
                 </dl>
                 <p className="muted staff-profile-readonly-note">
-                    Account information and assigned role are managed by the clinic owner.
+                    Account details and role are read-only. Contact the clinic if they need correction.
                 </p>
             </section>
 

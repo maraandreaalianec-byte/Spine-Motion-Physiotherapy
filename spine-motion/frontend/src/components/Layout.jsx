@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { canView, canViewReports } from '../services/permissions';
-import { formatAccountRole, getUserInitials } from '../services/profile';
+import { formatAccountRole } from '../services/profile';
 import UserAvatar from './UserAvatar';
 
 const ICON_PATHS = {
@@ -58,7 +58,6 @@ const ROUTE_TITLES = {
     '/users': 'User management',
     '/permissions': 'Staff permissions',
     '/audit': 'Security & audit log',
-    '/password': 'Change password',
     '/profile': 'Profile',
 };
 
@@ -66,8 +65,8 @@ export default function Layout({ user, onLogout, children }) {
     const [open, setOpen] = useState(false);
     const { pathname } = useLocation();
     const patient = user.role === 'PATIENT',
-        owner = user.role === 'OWNER',
-        staff = user.role === 'STAFF';
+        owner = user.role === 'OWNER';
+    const profilePath = patient ? '/patients' : '/profile';
     const groups = patient
         ? {
               'Patient portal': [
@@ -117,7 +116,9 @@ export default function Layout({ user, onLogout, children }) {
             || path !== '/reports' && canView(user, path.slice(1)))
     ]).filter(([, items]) => items.length);
     const normalizedPath = pathname.startsWith('/patients/') ? '/patients' : pathname;
-    const breadcrumbTitle = ROUTE_TITLES[normalizedPath] || pathname.slice(1).replaceAll('-', ' ');
+    const breadcrumbTitle = patient && normalizedPath === '/patients'
+        ? 'My Profile'
+        : ROUTE_TITLES[normalizedPath] || pathname.slice(1).replaceAll('-', ' ');
 
     return (
         <div className="shell">
@@ -148,7 +149,7 @@ export default function Layout({ user, onLogout, children }) {
                     ))}
                 </nav>
                 <div className="sidefoot">
-                    {staff ? <NavLink to="/profile" className="sidefoot-profile"
+                    <NavLink to={profilePath} className="sidefoot-profile"
                         aria-label={`Profile for ${user.name}, ${formatAccountRole(user.role)} account`}
                         onClick={() => setOpen(false)}>
                         <UserAvatar user={user} />
@@ -156,16 +157,7 @@ export default function Layout({ user, onLogout, children }) {
                             <b>{user.name}</b>
                             <span className="sidefoot-role">Profile · {formatAccountRole(user.role)}</span>
                         </span>
-                    </NavLink> : <div className="sidefoot-user">
-                        <span className="sidefoot-avatar" aria-hidden="true">{getUserInitials(user.name)}</span>
-                        <div>
-                            <b>{user.name}</b>
-                            <p className="sidefoot-role">{user.role}</p>
-                        </div>
-                    </div>}
-                    {!staff && <NavLink to="/password" onClick={() => setOpen(false)}>
-                        Change password
-                    </NavLink>}
+                    </NavLink>
                     <button className="btn secondary" onClick={onLogout}>
                         Sign out
                     </button>
