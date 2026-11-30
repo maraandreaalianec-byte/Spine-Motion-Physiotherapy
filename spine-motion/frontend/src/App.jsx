@@ -7,6 +7,7 @@ import Messages from './pages/Messages';
 import Dashboard from './pages/Dashboard';
 import Records from './pages/Records';
 import Expenses from './pages/Expenses';
+import ExpenseCategories from './pages/ExpenseCategories';
 import TreatmentNotes from './pages/TreatmentNotes';
 import Reports from './pages/Reports';
 import Profile from './pages/Profile';
@@ -111,7 +112,7 @@ export default function App() {
     }}>
         <Routes>
             <Route path="/" element={<Dashboard user={user}/>}/>
-            {allowed.map(m => <Route
+            {allowed.filter(m => m !== 'categories').map(m => <Route
                 key={m}
                 path={'/' + m}
                 element={m === 'messages' ? <Messages user={user}/> : m === 'notes'
@@ -124,6 +125,7 @@ export default function App() {
                         </>
                         : <Records key={m} module={m} user={user} refreshAccess={refreshAccount}/>}
             />)}
+            {canView(user, 'categories') && <Route path="/categories" element={<ExpenseCategories user={user}/>}/>}
             {!patient && canView(user, 'patients') && <Route path="/patients/:id" element={<Profile user={user}/>}/>}
             <Route path="/profile" element={patient
                 ? <Navigate to="/patients" replace/>

@@ -2836,6 +2836,231 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     gap: 6px;
 }
 
+/* Expense category workspace */
+.expense-categories-page {
+    --category-ink: #122017;
+    --category-primary: #2f5135;
+    --category-accent: #4e8153;
+    --category-sage: #86b089;
+    --category-border: #c8dabf;
+    --category-bg: #f2f6ec;
+    display: grid;
+    gap: 16px;
+    padding: 20px;
+    border-radius: 16px;
+    background: var(--category-bg);
+    color: var(--category-ink);
+}
+
+.expense-categories-page .pagehead h1 {
+    color: var(--category-ink);
+}
+
+.expense-categories-page .btn.category-primary {
+    color: #fff;
+    background: var(--category-primary);
+    border-color: var(--category-primary);
+}
+
+.expense-categories-page .btn.category-primary:hover:not(:disabled) {
+    background: var(--category-accent);
+    border-color: var(--category-accent);
+}
+
+.category-shortcuts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.category-shortcuts a {
+    color: var(--category-primary);
+    text-decoration: underline;
+    text-decoration-color: var(--category-border);
+    text-underline-offset: 3px;
+}
+
+.category-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+    gap: 12px;
+}
+
+.category-stat {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+    padding: 15px 17px;
+    border: 1px solid var(--category-border);
+    border-radius: 12px;
+    background: #fff;
+}
+
+.category-stat span {
+    color: #506251;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.045em;
+    text-transform: uppercase;
+}
+
+.category-stat strong {
+    overflow-wrap: anywhere;
+    color: var(--category-primary);
+    font-family: 'Plus Jakarta Sans', Inter, sans-serif;
+    font-size: 23px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+}
+
+.category-stat small {
+    color: #506251;
+    font-size: 11px;
+}
+
+.category-list {
+    border-color: var(--category-border);
+    padding: 20px;
+}
+
+.category-list-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 15px;
+}
+
+.category-list-heading h2 {
+    margin: 0;
+    color: var(--category-ink);
+}
+
+.category-list-heading p {
+    margin-top: 3px;
+    font-size: 12px;
+}
+
+.category-result-count {
+    flex: 0 0 auto;
+    padding: 4px 9px;
+    border: 1px solid var(--category-border);
+    border-radius: 999px;
+    background: var(--category-bg);
+    color: var(--category-primary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.category-filters input {
+    flex: 1 1 260px;
+}
+
+.category-filters select {
+    width: auto;
+    min-width: 150px;
+}
+
+.category-table {
+    min-width: 720px;
+}
+
+.category-table thead {
+    background: var(--category-bg);
+}
+
+.category-table th {
+    color: #435446;
+}
+
+.category-table td {
+    padding-block: 14px;
+}
+
+.category-name {
+    color: var(--category-ink);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.expense-categories-page .pill {
+    border-color: var(--category-border);
+}
+
+.expense-categories-page .pill.inactive {
+    color: #526353;
+    background: #f2f4f0;
+    border-color: #d7ded4;
+}
+
+.category-activity {
+    display: grid;
+    gap: 1px;
+}
+
+.category-activity small {
+    color: #506251;
+    font-size: 11px;
+}
+
+.category-actions {
+    flex-wrap: wrap;
+}
+
+.category-history-note {
+    margin-top: 13px;
+    color: #506251;
+    font-size: 12px;
+}
+
+.category-empty {
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    padding: 34px 16px;
+    text-align: center;
+}
+
+.category-empty p {
+    color: #506251;
+}
+
+.category-empty .btn {
+    margin-top: 5px;
+}
+
+.category-load-error {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+}
+
+.category-modal .category-modal-intro {
+    margin-bottom: 16px;
+    font-size: 13px;
+}
+
+.category-modal .category-name-field {
+    margin-bottom: 18px;
+}
+
+@media (max-width: 760px) {
+    .expense-categories-page {
+        padding: 14px;
+    }
+
+    .category-list {
+        padding: 16px;
+    }
+
+    .category-filters select {
+        width: 100%;
+    }
+}
+
 @media (max-width: 760px) {
     .staff-profile-grid {
         grid-template-columns: minmax(0, 1fr);

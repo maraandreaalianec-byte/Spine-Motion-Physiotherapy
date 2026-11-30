@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Heading, Modal, Stat, useData } from '../components/Common';
 import ExpenseForm from '../components/ExpenseForm';
 import ExpenseDetails from '../components/ExpenseDetails';
@@ -145,6 +145,7 @@ export default function Expenses({ user }) {
 
     return <>
         <Heading title="Expenses" description={`${records.length} records · Clinic workspace`}>
+            {canViewCategories && <Link className="btn outline" to="/categories">Manage categories</Link>}
             {writable && <button className="btn" type="button" onClick={() => openForm()}>＋ Record Expense</button>}
         </Heading>
         {notice && <p className="notice" role="status">{notice}</p>}

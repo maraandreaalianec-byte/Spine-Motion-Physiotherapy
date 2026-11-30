@@ -207,9 +207,31 @@ async function verify() {
         await api(owner, expenses, 'POST', { ...original, amount: '99.00', request_id: requestId }, 409);
 
         const renamed = 'Updated ' + testCategory;
-        await api(owner, categories + '/' + categoryId, 'PUT', { name: renamed, active: false });
+        await page.goto('/categories');
+        await page.getByRole('heading', { name: 'Expense categories', exact: true }).waitFor();
+        const categoryRow = name => page.getByRole('row').filter({
+            has: page.getByRole('cell', { name, exact: true }),
+        });
+        const unusedCategory = 'Unused Clinic Category ' + tag;
+        await page.getByRole('button', { name: '+ Add category', exact: true }).click();
+        await dialog(page).getByLabel('Category name').fill(unusedCategory);
+        await dialog(page).getByRole('button', { name: 'Save category', exact: true }).click();
+        await page.getByRole('status').filter({ hasText: 'Category added.' }).waitFor();
+        await categoryRow(unusedCategory).getByRole('button', { name: 'Delete', exact: true }).click();
+        await dialog(page).getByRole('button', { name: 'Delete category', exact: true }).click();
+        await page.getByRole('status').filter({ hasText: 'Category deleted.' }).waitFor();
+        assert.equal((await api(owner, categories)).some(category => category.name === unusedCategory), false);
+        await categoryRow(testCategory).getByRole('button', { name: 'Edit', exact: true }).click();
+        await dialog(page).getByLabel('Category name').fill(renamed);
+        await dialog(page).getByRole('button', { name: 'Save category', exact: true }).click();
+        await page.getByRole('status').filter({ hasText: 'Category updated.' }).waitFor();
+        assert.equal(await categoryRow(renamed).getByRole('button', { name: 'Delete', exact: true }).count(), 0);
+        await categoryRow(renamed).getByRole('button', { name: 'Deactivate', exact: true }).click();
+        await page.getByRole('status').filter({ hasText: 'Category deactivated.' }).waitFor();
+        await categoryRow(renamed).getByText('Inactive', { exact: true }).waitFor();
         await api(owner, categories + '/' + categoryId, 'DELETE', undefined, 409);
         await api(owner, expenses, 'POST', { ...original, category_id: categoryId }, 400);
+        await page.goto('/expenses');
         await page.reload();
         await row(page, expense.id).getByRole('cell', { name: renamed, exact: true }).waitFor();
         await page.getByRole('button', { name: /Record Expense/i }).click();
@@ -223,6 +245,13 @@ async function verify() {
         await pickCategory(staff.page, 'Utilities');
         assert.equal(await dialog(staff.page).getByRole('button', { name: /Add category/i }).count(), 0);
         assert.ok(await dialog(staff.page).evaluate(node => node.scrollHeight > node.clientHeight && node.getBoundingClientRect().width <= innerWidth));
+        await staff.page.goto('/categories');
+        await staff.page.getByRole('heading', { name: 'Expense categories', exact: true }).waitFor();
+        assert.equal(await staff.page.getByRole('button', { name: '+ Add category', exact: true }).count(), 0);
+        assert.equal(await staff.page.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
+        assert.equal(await staff.page.getByRole('button', { name: 'Deactivate', exact: true }).count(), 0);
+        assert.ok(await staff.page.locator('.category-table-wrap').evaluate(node =>
+            node.scrollWidth > node.clientWidth && node.getBoundingClientRect().width <= innerWidth));
 
         await page.goto('/reports');
         await page.getByLabel('From', { exact: true }).fill(date);
@@ -238,7 +267,7 @@ async function verify() {
         await page.getByRole('row').filter({ hasText: 'Net income' }).getByRole('cell', { name: '-₱429.50', exact: true }).waitFor();
         assert.deepEqual(pageErrors, []);
         await api(owner, '/permissions/staff', 'PUT', policy);
-        console.log('PASS: Chrome defaults, quick add and draft retention, receipt preview/download/removal, permissions, recurring posting, inactive history, exact reports and Excel export.');
+        console.log('PASS: Chrome defaults, quick add and draft retention, category workspace edits/status, receipt preview/download/removal, permissions, recurring posting, inactive history, exact reports and Excel export.');
     } finally { await browser.close(); }
 }
 
