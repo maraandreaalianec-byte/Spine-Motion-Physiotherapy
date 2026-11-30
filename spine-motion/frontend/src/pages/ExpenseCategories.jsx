@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { Heading, Modal, Status, useData } from '../components/Common';
 import { api } from '../services/api';
@@ -21,15 +22,65 @@ export default function ExpenseCategories({ user }) {
     const [query, setQuery] = useState('');
     const [filter, setFilter] = useState('all');
     const [form, setForm] = useState(null);
+    const [viewTarget, setViewTarget] = useState(null);
+    const [openMenuId, setOpenMenuId] = useState(null);
+    const [menuPosition, setMenuPosition] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [formError, setFormError] = useState('');
     const [actionError, setActionError] = useState('');
     const [notice, setNotice] = useState('');
     const [busy, setBusy] = useState(false);
     const inFlight = useRef(false);
+    const menuRef = useRef(null);
+    const menuTriggerRef = useRef(null);
     const categories = data[categoriesPath] || [];
     const expenses = data['/records/expenses'] || [];
     const recurring = data['/records/recurring'] || [];
+    const openCategory = categories.find(category => category.id === openMenuId);
+
+    function closeCategoryMenu(returnFocus = false) {
+        setOpenMenuId(null);
+        setMenuPosition(null);
+        if (returnFocus) menuTriggerRef.current?.focus();
+    }
+
+    function toggleCategoryMenu(category, event) {
+        if (openMenuId === category.id) {
+            closeCategoryMenu();
+            return;
+        }
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const menuWidth = 160;
+        const menuHeight = owner ? 126 : 90;
+        const left = Math.max(8, Math.min(bounds.right - menuWidth, window.innerWidth - menuWidth - 8));
+        const top = bounds.bottom + menuHeight + 8 <= window.innerHeight
+            ? bounds.bottom + 4 : Math.max(8, bounds.top - menuHeight - 4);
+        setMenuPosition({ top, left });
+        setOpenMenuId(category.id);
+    }
+
+    useEffect(() => {
+        if (openMenuId == null) return undefined;
+        const handlePointerDown = event => {
+            if (menuRef.current?.contains(event.target) || menuTriggerRef.current?.contains(event.target)) return;
+            closeCategoryMenu();
+        };
+        const handleKeyDown = event => {
+            if (event.key === 'Escape') closeCategoryMenu(true);
+        };
+        const closeOnScrollOrResize = () => closeCategoryMenu();
+        document.addEventListener('pointerdown', handlePointerDown);
+        document.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('scroll', closeOnScrollOrResize, true);
+        window.addEventListener('resize', closeOnScrollOrResize);
+        menuRef.current?.querySelector('[role="menuitem"]')?.focus();
+        return () => {
+            document.removeEventListener('pointerdown', handlePointerDown);
+            document.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('scroll', closeOnScrollOrResize, true);
+            window.removeEventListener('resize', closeOnScrollOrResize);
+        };
+    }, [openMenuId]);
 
     const usage = new Map();
     for (const category of categories) {
@@ -48,7 +99,6 @@ export default function ExpenseCategories({ user }) {
 
     const activeCount = categories.filter(category => category.active !== false).length;
     const inactiveCount = categories.length - activeCount;
-    const expenseTotal = expenses.reduce((sum, expense) => sum + (paymentCents(expense.amount) ?? 0n), 0n);
     const normalizedQuery = query.trim().toLowerCase();
     const rows = categories
         .filter(category => !normalizedQuery || category.name.toLowerCase().includes(normalizedQuery))
@@ -143,19 +193,16 @@ export default function ExpenseCategories({ user }) {
         </nav>
         {notice && <p className="notice" role="status">{notice}</p>}
         {actionError && <p className="error" role="alert">{actionError}</p>}
-        {!error && <section className="category-summary" aria-label="Category summary">
+        {!error && !loading && <section className="category-summary" aria-label="Category summary">
             <article className="category-stat">
-                <span>Categories</span><strong>{categories.length}</strong><small>Across the clinic</small>
+                <span>Total categories</span><strong>{categories.length}</strong><small>Across the clinic</small>
             </article>
             <article className="category-stat">
-                <span>Active</span><strong>{activeCount}</strong><small>Available for new expenses</small>
+                <span>Active categories</span><strong>{activeCount}</strong><small>Available for new expenses</small>
             </article>
             <article className="category-stat">
-                <span>Inactive</span><strong>{inactiveCount}</strong><small>Kept for financial history</small>
+                <span>Inactive categories</span><strong>{inactiveCount}</strong><small>Kept for financial history</small>
             </article>
-            {canViewExpenses && <article className="category-stat">
-                <span>Recorded spend</span><strong>{paymentPeso(expenseTotal)}</strong><small>{expenses.length} expense records · all dates</small>
-            </article>}
         </section>}
         <section className="card category-list">
             <div className="category-list-heading">
@@ -185,8 +232,6 @@ export default function ExpenseCategories({ user }) {
                         </tr></thead>
                         <tbody>{rows.map(category => {
                             const totals = usage.get(String(category.id));
-                            const hasUsage = (canViewExpenses && totals.expenseCount > 0)
-                                || (canViewRecurring && totals.recurringCount > 0);
                             return <tr key={category.id}>
                                 <td><strong className="category-name">{category.name}</strong></td>
                                 <td><Status value={category.active === false ? 'Inactive' : 'Active'}/></td>
@@ -196,14 +241,18 @@ export default function ExpenseCategories({ user }) {
                                 </span> : '—'}</td>
                                 <td>{canViewRecurring ? totals.recurringCount : '—'}</td>
                                 <td><div className="actions category-actions">
-                                    {writable && <>
-                                        <button type="button" className="btn outline" disabled={busy} onClick={() => openForm(category)}>Edit</button>
-                                        <button type="button" className="btn outline" disabled={busy} onClick={() => toggleCategory(category)}>
-                                            {category.active === false ? 'Activate' : 'Deactivate'}
+                                    <button type="button" className="btn outline" aria-label={`View ${category.name}`}
+                                        onClick={() => setViewTarget(category)}>View</button>
+                                    {(writable || owner) && <div className="category-action-menu">
+                                        <button type="button" className="category-menu-trigger"
+                                            aria-label={`More actions for ${category.name}`} aria-haspopup="menu"
+                                            title="More category actions" aria-expanded={String(openMenuId === category.id)}
+                                            aria-controls={openMenuId === category.id ? `category-menu-${category.id}` : undefined}
+                                            ref={openMenuId === category.id ? menuTriggerRef : null} disabled={busy}
+                                            onClick={event => toggleCategoryMenu(category, event)}>
+                                            <span aria-hidden="true">⋯</span>
                                         </button>
-                                    </>}
-                                    {owner && !hasUsage && <button type="button" className="btn danger" disabled={busy}
-                                        onClick={() => { setActionError(''); setDeleteTarget(category); }}>Delete</button>}
+                                    </div>}
                                 </div></td>
                             </tr>;
                         })}</tbody>
@@ -217,6 +266,42 @@ export default function ExpenseCategories({ user }) {
                 </div>}
             <p className="category-history-note">Categories linked to expenses or recurring schedules are retained for financial history. Deactivate them instead of deleting.</p>
         </section>
+        {openCategory && menuPosition && createPortal(<div id={`category-menu-${openCategory.id}`}
+            ref={menuRef} className="category-menu-items category-menu-popover" role="menu"
+            aria-label={`Actions for ${openCategory.name}`} style={{ top: menuPosition.top, left: menuPosition.left }}>
+            {writable && <>
+                <button type="button" role="menuitem" onClick={() => {
+                    closeCategoryMenu();
+                    openForm(openCategory);
+                }}>Edit</button>
+                <button type="button" role="menuitem" disabled={busy} onClick={() => {
+                    closeCategoryMenu();
+                    toggleCategory(openCategory);
+                }}>{openCategory.active === false ? 'Reactivate' : 'Deactivate'}</button>
+            </>}
+            {owner && !(canViewExpenses && (usage.get(String(openCategory.id))?.expenseCount > 0)
+                || canViewRecurring && (usage.get(String(openCategory.id))?.recurringCount > 0))
+                && <button type="button" role="menuitem" className="danger-text" disabled={busy} onClick={() => {
+                    closeCategoryMenu();
+                    setActionError('');
+                    setDeleteTarget(openCategory);
+                }}>Delete</button>}
+        </div>, document.body)}
+        {viewTarget && <Modal title="Expense category details" close={() => setViewTarget(null)} className="category-modal">
+            <div className="category-view-heading">
+                <h3>{viewTarget.name}</h3>
+                <Status value={viewTarget.active === false ? 'Inactive' : 'Active'}/>
+            </div>
+            <dl className="category-view-details">
+                {canViewExpenses && <>
+                    <div><dt>Recorded expenses</dt><dd>{usage.get(String(viewTarget.id))?.expenseCount ?? 0}</dd></div>
+                    <div><dt>Recorded spend</dt><dd>{paymentPeso(usage.get(String(viewTarget.id))?.expenseTotal ?? 0n)}</dd></div>
+                </>}
+                {canViewRecurring && <div><dt>Recurring schedules</dt><dd>{usage.get(String(viewTarget.id))?.recurringCount ?? 0}</dd></div>}
+            </dl>
+            <p className="muted category-modal-intro">Inactive categories remain linked to historical records and are unavailable for new transactions.</p>
+            <div className="formactions"><button type="button" className="btn outline" onClick={() => setViewTarget(null)}>Close</button></div>
+        </Modal>}
         {form && <Modal title={form.id ? 'Edit expense category' : 'Add expense category'} close={closeForm} className="category-modal">
             <form onSubmit={saveCategory}>
                 <p className="muted category-modal-intro">This name will be used in expense entry, recurring schedules, and financial reports.</p>

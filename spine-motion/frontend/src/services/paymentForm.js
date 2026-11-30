@@ -15,7 +15,8 @@ export function paymentCents(value) {
 }
 
 export function paymentDecimal(cents) {
-    return (cents / 100n) + '.' + String(cents % 100n).padStart(2, '0');
+    const absolute = cents < 0n ? -cents : cents;
+    return (cents < 0n ? '-' : '') + (absolute / 100n) + '.' + String(absolute % 100n).padStart(2, '0');
 }
 
 export function paymentPeso(cents) {

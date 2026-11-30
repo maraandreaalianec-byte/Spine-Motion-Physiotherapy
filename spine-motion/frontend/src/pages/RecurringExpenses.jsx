@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ExpenseCategoryPicker } from '../components/ExpenseForm';
-import { Heading, Modal, Stat, Status, useData } from '../components/Common';
+import { Heading, Modal, Status, useData } from '../components/Common';
 import ExpenseDetails from '../components/ExpenseDetails';
 import { api, today } from '../services/api';
 import { canView, canWrite } from '../services/permissions';
@@ -19,6 +19,7 @@ const initialForm = () => ({
     amount: '',
     next_due: today(),
     frequency: 'Monthly',
+    active: true,
     end_date: '',
     payee: '',
     notes: '',
@@ -35,6 +36,7 @@ export default function RecurringExpenses({ user }) {
     const [query, setQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState('All statuses');
     const [categoryFilter, setCategoryFilter] = useState('');
+    const [frequencyFilter, setFrequencyFilter] = useState('');
     const [dueFrom, setDueFrom] = useState('');
     const [dueTo, setDueTo] = useState('');
     const [page, setPage] = useState(1);
@@ -64,18 +66,18 @@ export default function RecurringExpenses({ user }) {
         ].some(value => String(value ?? '').toLowerCase().includes(queryText));
         return statusMatch && searchMatch
             && (!categoryFilter || String(schedule.category_id) === categoryFilter)
+            && (!frequencyFilter || schedule.frequency === frequencyFilter)
             && (!dueFrom || schedule.next_due >= dueFrom)
             && (!dueTo || schedule.next_due <= dueTo);
     }).sort((left, right) => left.next_due.localeCompare(right.next_due)
         || String(left.description).localeCompare(String(right.description))), [
-        schedules, statusFilter, queryText, categoryFilter, dueFrom, dueTo, clinicToday,
+        schedules, statusFilter, queryText, categoryFilter, frequencyFilter, dueFrom, dueTo, clinicToday,
     ]);
     useEffect(() => {
         setPage(current => Math.min(current, Math.max(1, Math.ceil(visible.length / pageSize))));
     }, [visible.length]);
 
-    const overdueCount = schedules.filter(schedule => statusFor(schedule) === 'Overdue').length;
-    const dueSoonCount = schedules.filter(schedule => ['Due Soon', 'Due Today'].includes(statusFor(schedule))).length;
+    const dueSoonCount = schedules.filter(schedule => statusFor(schedule) === 'Due Soon').length;
     const activeSchedules = schedules.filter(schedule => schedule.active !== false && schedule.archived !== true
         && statusFor(schedule) !== 'Ended');
     const monthlyEstimate = activeSchedules.reduce((total, schedule) => total + estimatedMonthlyCents(schedule), 0n);
@@ -86,6 +88,7 @@ export default function RecurringExpenses({ user }) {
         setQuery('');
         setStatusFilter('All statuses');
         setCategoryFilter('');
+        setFrequencyFilter('');
         setDueFrom('');
         setDueTo('');
         setPage(1);
@@ -103,6 +106,7 @@ export default function RecurringExpenses({ user }) {
             amount: String(schedule.amount ?? ''),
             next_due: schedule.next_due ?? '',
             frequency: schedule.frequency ?? 'Monthly',
+            active: schedule.active !== false,
             end_date: schedule.end_date ?? '',
             payee: schedule.payee ?? '',
             notes: schedule.notes ?? '',
@@ -159,6 +163,7 @@ export default function RecurringExpenses({ user }) {
             amount: paymentDecimal(amount),
             next_due: form.next_due,
             frequency: form.frequency,
+            active: form.active,
             end_date: form.end_date || null,
             payee: form.payee.trim(),
             notes: form.notes.trim(),
@@ -218,7 +223,7 @@ export default function RecurringExpenses({ user }) {
                 <div className="recurring-heading-actions">
                     {canViewExpenses && <Link className="btn outline" to="/expenses">Expenses</Link>}
                     {canViewCategories && <Link className="btn outline" to="/categories">Categories</Link>}
-                    {writable && <button className="btn" type="button" onClick={() => startForm()}>+ Add schedule</button>}
+                    {writable && <button className="btn" type="button" onClick={() => startForm()}>Add Recurring Expense</button>}
                 </div>
             </Heading>
             {notice && <p className="notice" role="status">{notice}</p>}
@@ -228,10 +233,12 @@ export default function RecurringExpenses({ user }) {
                     <p>{error}</p><button className="btn outline" type="button" onClick={refresh}>Retry</button>
                 </div> : <>
                     <section className="stats recurring-stats" aria-label="Recurring expense overview">
-                        <Stat label="Estimated monthly" value={paymentPeso(monthlyEstimate)} note="Active schedules, annualized"/>
-                        <Stat label="Overdue schedules" value={overdueCount} note="Next occurrence is past due"/>
-                        <Stat label="Due within 7 days" value={dueSoonCount} note="Includes due today"/>
-                        <Stat label="Active schedules" value={activeSchedules.length} note={`${schedules.filter(row => row.active === false && row.archived !== true).length} paused`}/>
+                        <article className="recurring-stat"><span>Monthly estimated cost</span>
+                            <strong>{paymentPeso(monthlyEstimate)}</strong><small>Active schedules, frequency-adjusted</small></article>
+                        <article className="recurring-stat"><span>Active recurring expenses</span>
+                            <strong>{activeSchedules.length}</strong><small>Available schedules, excluding ended</small></article>
+                        <article className="recurring-stat"><span>Due within 7 days</span>
+                            <strong>{dueSoonCount}</strong><small>Includes due today; excludes overdue</small></article>
                     </section>
                     <section className="card recurring-workspace">
                         <div className="toolbar recurring-filters">
@@ -239,7 +246,7 @@ export default function RecurringExpenses({ user }) {
                                 value={query} onChange={event => { setQuery(event.target.value); setPage(1); }}/>
                             <select aria-label="Filter by schedule status" value={statusFilter}
                                 onChange={event => { setStatusFilter(event.target.value); setPage(1); }}>
-                                {['All statuses', 'Active', 'Overdue', 'Due Today', 'Due Soon', 'Upcoming', 'Paused', 'Ended', 'Archived']
+                                {['All statuses', 'Active', 'Overdue', 'Due Soon', 'Upcoming', 'Inactive', 'Ended', 'Archived']
                                     .map(status => <option key={status}>{status}</option>)}
                             </select>
                             <select aria-label="Filter by category" value={categoryFilter}
@@ -249,11 +256,16 @@ export default function RecurringExpenses({ user }) {
                                     {category.name}{category.active === false ? ' (inactive)' : ''}
                                 </option>)}
                             </select>
+                            <select aria-label="Filter by frequency" value={frequencyFilter}
+                                onChange={event => { setFrequencyFilter(event.target.value); setPage(1); }}>
+                                <option value="">All frequencies</option>
+                                {recurringFrequencies.map(frequency => <option key={frequency}>{frequency}</option>)}
+                            </select>
                             <label>Due from<input aria-label="Due from" type="date" value={dueFrom}
                                 onChange={event => { setDueFrom(event.target.value); setPage(1); }}/></label>
                             <label>Due through<input aria-label="Due through" type="date" value={dueTo}
                                 onChange={event => { setDueTo(event.target.value); setPage(1); }}/></label>
-                            {(query || statusFilter !== 'All statuses' || categoryFilter || dueFrom || dueTo)
+                            {(query || statusFilter !== 'All statuses' || categoryFilter || frequencyFilter || dueFrom || dueTo)
                                 && <button className="btn outline" type="button" onClick={clearFilters}>Clear filters</button>}
                         </div>
                         {invalidRange ? <p className="error" role="alert">The end date must be on or after the start date.</p>
@@ -261,8 +273,9 @@ export default function RecurringExpenses({ user }) {
                                 <div className="tablewrap">
                                     <table className="recurring-table">
                                         <thead><tr>
-                                            <th scope="col">Schedule</th><th scope="col">Category</th><th scope="col">Frequency</th>
-                                            <th scope="col">Next due</th><th scope="col">Amount</th><th scope="col">Status</th>
+                                            <th scope="col">Expense name</th><th scope="col">Category</th>
+                                            <th scope="col" className="recurring-amount">Amount (PHP)</th>
+                                            <th scope="col">Next due date</th><th scope="col">Frequency</th><th scope="col">Status</th>
                                             <th scope="col">Actions</th>
                                         </tr></thead>
                                         <tbody>{pageRows.map(schedule => {
@@ -274,9 +287,8 @@ export default function RecurringExpenses({ user }) {
                                                     {schedule.description}
                                                 </button><small>#{schedule.id}{schedule.payee ? ` · ${schedule.payee}` : ''}</small></td>
                                                 <td>{schedule.category_name || '—'}</td>
-                                                <td>{schedule.frequency}</td>
-                                                <td>{formatPaymentDate(schedule.next_due)}</td>
-                                                <td>{paymentPeso(paymentCents(schedule.amount))}</td>
+                                                <td className="recurring-amount">{paymentPeso(paymentCents(schedule.amount))}</td>
+                                                <td>{formatPaymentDate(schedule.next_due)}</td><td>{schedule.frequency}</td>
                                                 <td><Status value={status}/></td>
                                                 <td><div className="actions recurring-row-actions">
                                                     <button type="button" className="btn outline" onClick={() => { setSelected(schedule); setErrorMessage(''); }}>Details</button>
@@ -314,7 +326,7 @@ export default function RecurringExpenses({ user }) {
                                 <p>{schedules.length ? 'Adjust the search or filters to see other schedules.'
                                     : 'Add a schedule to keep regular clinic expenses visible and easier to reconcile.'}</p>
                                 {schedules.length > 0 && <button className="btn outline" type="button" onClick={clearFilters}>Clear filters</button>}
-                                {!schedules.length && writable && <button className="btn" type="button" onClick={() => startForm()}>Add schedule</button>}
+                                {!schedules.length && writable && <button className="btn" type="button" onClick={() => startForm()}>Add Recurring Expense</button>}
                             </div>}
                     </section>
                 </>}
@@ -355,6 +367,12 @@ export default function RecurringExpenses({ user }) {
                             disabled={busy || Boolean(form.id && form.next_due <= clinicToday)}
                             onChange={event => setForm(current => ({ ...current, next_due: event.target.value }))}/>
                         {form.id && form.next_due <= clinicToday && <small className="muted">Resolve the current occurrence before rescheduling.</small>}
+                    </label>
+                    <label className="field">Status
+                        <select value={form.active ? 'active' : 'inactive'} disabled={busy}
+                            onChange={event => setForm(current => ({ ...current, active: event.target.value === 'active' }))}>
+                            <option value="active">Active</option><option value="inactive">Inactive</option>
+                        </select>
                     </label>
                     <label className="field">End date
                         <input type="date" value={form.end_date} disabled={busy}

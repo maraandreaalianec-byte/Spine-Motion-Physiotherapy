@@ -326,11 +326,11 @@ async function verify() {
         const expectedExpenses = cents(inPeriod(await api(owner.context, '/records/expenses')));
         const fmt = value => new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(value / 100);
         await owner.page.goto('/reports');
-        await owner.page.getByLabel('From', { exact: true }).fill('2025-11-28');
-        await owner.page.getByLabel('To', { exact: true }).fill('2025-11-28');
+        await owner.page.getByLabel('From date', { exact: true }).fill('2025-11-28');
+        await owner.page.getByLabel('To date', { exact: true }).fill('2025-11-28');
         const net = owner.page.getByRole('row').filter({ has: owner.page.getByRole('cell', { name: 'Net income', exact: true }) });
         await net.getByRole('cell', { name: fmt(expectedIncome - expectedExpenses), exact: true }).waitFor();
-        await owner.page.getByLabel('Report', { exact: true }).selectOption('income');
+        await owner.page.getByLabel('Report type', { exact: true }).selectOption('income');
         await owner.page.getByLabel('Group by').selectOption('day');
         await owner.page.getByRole('row').filter({ hasText: 'Nov 28, 2025' })
             .getByRole('cell', { name: fmt(expectedIncome), exact: true }).waitFor();

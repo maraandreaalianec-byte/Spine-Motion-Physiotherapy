@@ -95,10 +95,10 @@ export function unpaidOccurrenceDates(schedule, payments, throughDate, limit = 1
 
 export function recurringStatus(schedule, today) {
     if (schedule.archived === true) return 'Archived';
-    if (schedule.active === false) return 'Paused';
+    if (schedule.active === false) return 'Inactive';
     if (schedule.end_date && schedule.next_due > schedule.end_date) return 'Ended';
     if (schedule.next_due < today) return 'Overdue';
-    if (schedule.next_due === today) return 'Due Today';
+    if (schedule.next_due === today) return 'Due Soon';
     const due = parseDate(schedule.next_due);
     const current = parseDate(today);
     if (!due || !current) return 'Upcoming';

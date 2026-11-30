@@ -239,7 +239,7 @@ async function verify() {
         await dialog(staff.page).locator('output').getByText('\u20b11,200.50').waitFor();
 
         await owner.page.goto('/reports');
-        await owner.page.getByLabel('Report', { exact: true }).selectOption('billing');
+        await owner.page.getByLabel('Report type', { exact: true }).selectOption('billing');
         await owner.page.getByText('Gross service charges', { exact: true }).waitFor();
         await owner.page.getByText('Approved discounts', { exact: true }).waitFor();
         assert.deepEqual(errors, []);
