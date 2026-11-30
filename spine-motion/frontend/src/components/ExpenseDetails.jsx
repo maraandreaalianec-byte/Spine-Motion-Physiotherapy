@@ -54,6 +54,8 @@ export default function ExpenseDetails({ expenseId, preview, setPreview, close }
                     ['Payee', row.payee], ['Expense Date', formatPaymentDate(row.transaction_date)],
                     ['Payment Method', row.payment_method ? paymentMethodLabel(row.payment_method) : '—'],
                     ['Reference Number', row.reference_no || '—'], ...(row.recorded_by ? [['Recorded by', row.recorded_by]] : []),
+                    ['Notes', row.notes || '—'],
+                    ...(row.recurring_id != null ? [['Recurring occurrence', formatPaymentDate(row.recurring_due_date)]] : []),
                 ]}/>
             </section>
             <div className="expense-total"><span>Total Expense</span><strong>{receiptMoney(row.amount)}</strong></div>

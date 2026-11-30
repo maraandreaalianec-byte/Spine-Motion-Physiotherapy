@@ -95,6 +95,10 @@ export default function ExpenseForm({ form, categories, categoryLoading, categor
                 <FinanceField id="expense-reference_no" label="Reference Number">
                     {input('reference_no', { maxLength: 255, placeholder: 'Enter a reference number...' })}
                 </FinanceField>
+                <FinanceField id="expense-notes" label="Notes" wide>
+                    <textarea id="expense-notes" rows={3} maxLength={2000} placeholder="Optional notes for this transaction..."
+                        disabled={busy} value={form.notes ?? ''} onChange={event => update('notes', event.target.value)}/>
+                </FinanceField>
             </div>
         </section>
         <section className="finance-overlay-section" aria-labelledby="expense-attachment">

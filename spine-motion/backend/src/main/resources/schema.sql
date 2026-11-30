@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS "expenses" (
   "amount" DECIMAL(14,2) NOT NULL,
   "transaction_date" DATE NOT NULL,
   "receipt_name" VARCHAR(255),
+  "notes" TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY ("category_id") REFERENCES "categories"(id)
 );

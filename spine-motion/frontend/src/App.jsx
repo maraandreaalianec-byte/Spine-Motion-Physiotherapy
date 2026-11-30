@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard';
 import Records from './pages/Records';
 import Expenses from './pages/Expenses';
 import ExpenseCategories from './pages/ExpenseCategories';
+import RecurringExpenses from './pages/RecurringExpenses';
 import TreatmentNotes from './pages/TreatmentNotes';
 import Reports from './pages/Reports';
 import Profile from './pages/Profile';
@@ -118,6 +119,7 @@ export default function App() {
                 element={m === 'messages' ? <Messages user={user}/> : m === 'notes'
                     ? <TreatmentNotes user={user} refreshAccess={refreshAccount}/>
                     : m === 'expenses' ? <Expenses user={user}/>
+                    : m === 'recurring' ? <RecurringExpenses user={user}/>
                     : m === 'patients' && patient
                         ? <>
                             <AccountProfile user={user} onProfileUpdated={refreshAccount}/>

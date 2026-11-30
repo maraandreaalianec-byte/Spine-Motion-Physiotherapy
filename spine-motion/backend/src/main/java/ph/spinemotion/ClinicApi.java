@@ -653,12 +653,23 @@ public class ClinicApi {
             """;
         case "expenses" -> """
             SELECT e.id,e.category_id,e.description,e.payee,e.amount,e.transaction_date,
-                   e.payment_method,e.reference_no,e.created_at,e.updated_at,e.recurring_id,e.recurring_due_date,
+                   e.payment_method,e.reference_no,e.notes,e.created_at,e.updated_at,e.recurring_id,e.recurring_due_date,
                    c.name AS category_name,COALESCE(r.file_name,e.receipt_name) AS receipt_name,
                    r.expense_id IS NOT NULL AS has_receipt,r.content_type AS receipt_type,
                    octet_length(r.content) AS receipt_size,r.uploaded_at AS receipt_uploaded_at
             FROM expenses e JOIN categories c ON c.id=e.category_id
             LEFT JOIN expense_receipts r ON r.expense_id=e.id
+            """;
+        case "recurring" -> """
+            SELECT r.*,c.name AS category_name,
+                   COALESCE((
+                       SELECT json_agg(json_build_object(
+                           'paused_on',to_char(p.paused_on,'YYYY-MM-DD'),
+                           'resumed_on',to_char(p.resumed_on,'YYYY-MM-DD')
+                       ) ORDER BY p.paused_on)::text
+                       FROM recurring_pause_periods p WHERE p.recurring_id=r.id
+                   ),'[]') AS pause_periods
+            FROM recurring r JOIN categories c ON c.id=r.category_id
             """;
         case "programs" -> """
             SELECT p.*,
@@ -731,7 +742,8 @@ public class ClinicApi {
 
     private Map<String, Object> financeDates(Map<String, Object> row) {
         var result = new LinkedHashMap<>(row);
-        for (String field : List.of("payment_date", "bill_date", "due_date", "transaction_date", "next_due", "recurring_due_date")) {
+        for (String field : List.of("payment_date", "bill_date", "due_date", "transaction_date", "first_due",
+            "next_due", "end_date", "archived_on", "recurring_due_date", "paused_on", "resumed_on")) {
             if (result.get(field) instanceof java.sql.Date date) result.put(field, date.toLocalDate().toString());
         }
         return result;
@@ -782,7 +794,8 @@ public class ClinicApi {
             return db.queryForList(incomeQuery(a) + " ORDER BY i.id DESC").stream().map(this::financeDates).toList();
         }
         if (t.equals("expenses") || t.equals("recurring")) {
-            return db.queryForList(select(t) + " ORDER BY id DESC").stream().map(this::financeDates).toList();
+            return db.queryForList(select(t) + (t.equals("recurring") ? " ORDER BY r.id DESC" : " ORDER BY id DESC"))
+                .stream().map(this::financeDates).toList();
         }
         String q = select(t);
         if (patient(a)) {
@@ -1357,7 +1370,8 @@ public class ClinicApi {
                 validatePassword(v.toString());
                 out.put("password_hash", enc.encode(v.toString()));
             } else if (Set.of("text", "textarea", "email", "select").contains(type)) {
-                String value = Set.of("services", "categories", "expenses").contains(t) ? v.toString().strip() : v.toString().trim();
+                String value = Set.of("services", "categories", "expenses", "recurring").contains(t)
+                    ? v.toString().strip() : v.toString().trim();
                 if (!type.equals("textarea") && value.length() > 255) throw bad(f.get("label") + " is too long");
                 out.put(k, value);
             } else out.put(k, v);
@@ -1620,6 +1634,97 @@ public class ClinicApi {
         }
     }
 
+    private record RecurringPause(LocalDate pausedOn, @Nullable LocalDate resumedOn) {}
+
+    private @Nullable LocalDate localDate(@Nullable Object value) {
+        if (value == null) return null;
+        if (value instanceof java.sql.Date date) return date.toLocalDate();
+        if (value instanceof LocalDate date) return date;
+        return LocalDate.parse(value.toString());
+    }
+
+    private List<RecurringPause> recurringPausePeriods(long recurringId) {
+        return db.queryForList("""
+            SELECT paused_on,resumed_on FROM recurring_pause_periods
+            WHERE recurring_id=? ORDER BY paused_on,id
+            """, recurringId).stream().map(period -> new RecurringPause(
+                Objects.requireNonNull(localDate(period.get("paused_on"))),
+                localDate(period.get("resumed_on"))
+            )).toList();
+    }
+
+    private Set<LocalDate> recurringPaidDates(long recurringId) {
+        return db.queryForList("""
+            SELECT recurring_due_date FROM expenses
+            WHERE recurring_id=? AND recurring_due_date IS NOT NULL
+            """, java.sql.Date.class, recurringId).stream()
+            .map(java.sql.Date::toLocalDate).collect(java.util.stream.Collectors.toSet());
+    }
+
+    private LocalDate nextUnpaidOccurrence(LocalDate start, String frequency, int anchorDay,
+        @Nullable LocalDate endDate, List<RecurringPause> pauses, Set<LocalDate> paid, boolean stopAtOpenPause) {
+        LocalDate candidate = start;
+        for (int attempts = 0; attempts < 100_000; attempts++) {
+            if (endDate != null && candidate.isAfter(endDate)) return candidate;
+            boolean inPause = false;
+            for (RecurringPause pause : pauses) {
+                if (RecurringSchedule.insidePausedPeriod(candidate, pause.pausedOn(), pause.resumedOn())) {
+                    inPause = true;
+                    break;
+                }
+                if (stopAtOpenPause && pause.resumedOn() == null && candidate.isAfter(pause.pausedOn())) {
+                    return candidate;
+                }
+            }
+            if (!inPause && !paid.contains(candidate)) return candidate;
+            candidate = RecurringSchedule.nextOccurrence(candidate, frequency, anchorDay);
+        }
+        throw bad("This recurring schedule has too many consecutive occurrences to update safely.");
+    }
+
+    private void requireUnpaidRecurringOccurrence(Map<String, Object> schedule, LocalDate dueDate) {
+        long recurringId = id(schedule.get("id"));
+        LocalDate firstUnpaid = Objects.requireNonNull(localDate(schedule.get("next_due")));
+        String frequency = Objects.toString(schedule.get("frequency"), "");
+        int anchorDay = schedule.get("anchor_day") instanceof Number day
+            ? day.intValue() : Objects.requireNonNull(localDate(schedule.get("first_due"))).getDayOfMonth();
+        LocalDate endDate = localDate(schedule.get("end_date"));
+        LocalDate today = LocalDate.now(CLINIC_TIME_ZONE);
+        if (dueDate.isAfter(today) || dueDate.isBefore(firstUnpaid)
+            || endDate != null && dueDate.isAfter(endDate)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Select an unpaid scheduled occurrence that is due.");
+        }
+        boolean archived = truth(schedule.get("archived"));
+        boolean active = truth(schedule.get("active"));
+        LocalDate archivedOn = localDate(schedule.get("archived_on"));
+        List<RecurringPause> pauses = recurringPausePeriods(recurringId);
+        for (RecurringPause pause : pauses) {
+            if (RecurringSchedule.insidePausedPeriod(dueDate, pause.pausedOn(), pause.resumedOn())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "This occurrence fell within a paused period.");
+            }
+            if (pause.resumedOn() == null && dueDate.isAfter(pause.pausedOn())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Payments during a paused period cannot be recorded.");
+            }
+        }
+        if (archived && (archivedOn == null || dueDate.isAfter(archivedOn))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Archived schedules cannot create new payment occurrences.");
+        }
+        if (dueDate.isBefore(firstUnpaid)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This occurrence has already been resolved.");
+        }
+        LocalDate candidate = firstUnpaid;
+        for (int attempts = 0; attempts < 100_000 && !candidate.isAfter(dueDate); attempts++) {
+            if (candidate.equals(dueDate)) {
+                if (recurringPaidDates(recurringId).contains(candidate)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "This occurrence has already been paid.");
+                }
+                return;
+            }
+            candidate = RecurringSchedule.nextOccurrence(candidate, frequency, anchorDay);
+        }
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "Select a valid scheduled occurrence.");
+    }
+
     @PostMapping(path = "/records/expenses", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Transactional(rollbackFor = java.io.IOException.class)
     public Map<String, Object> createExpenseWithReceipt(@RequestPart("record") Map<String, Object> record,
@@ -1757,24 +1862,29 @@ public class ClinicApi {
             values.put("request_hash", fingerprint);
         }
         requireActiveExpenseCategory(values.get("category_id"));
+        Map<String, Object> schedule = null;
+        LocalDate oldNextDue = null;
         if (recurringId != null) {
-            var schedule = row("SELECT next_due,frequency FROM recurring WHERE id=? FOR UPDATE", recurringId);
-            var due = LocalDate.parse(schedule.get("next_due").toString());
-            if (due.isAfter(LocalDate.now(CLINIC_TIME_ZONE)) || !due.equals(values.get("recurring_due_date"))) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "This occurrence is not due or was already recorded. Refresh recurring expenses.");
-            }
-            LocalDate next = switch (schedule.get("frequency").toString()) {
-                case "Weekly" -> due.plusWeeks(1);
-                case "Monthly" -> due.plusMonths(1);
-                case "Yearly" -> due.plusYears(1);
-                default -> throw bad("Choose a valid recurrence frequency.");
-            };
-            db.update("UPDATE recurring SET next_due=? WHERE id=?", next, recurringId);
-            log(actor, "ADVANCE", "recurring", recurringId, Map.of("next_due",due.toString()), Map.of("next_due",next.toString()));
+            schedule = row("SELECT * FROM recurring WHERE id=? FOR UPDATE", recurringId);
+            requireUnpaidRecurringOccurrence(schedule, Objects.requireNonNull(localDate(values.get("recurring_due_date"))));
+            oldNextDue = Objects.requireNonNull(localDate(schedule.get("next_due")));
         }
         long expenseId = insert("expenses", values);
         log(actor, "CREATE", "expenses", expenseId, null, safe(values));
         if (upload != null) saveExpenseReceipt(actor, expenseId, upload);
+        if (schedule != null) {
+            LocalDate endDate = localDate(schedule.get("end_date"));
+            LocalDate archivedOn = localDate(schedule.get("archived_on"));
+            if (truth(schedule.get("archived")) && archivedOn != null
+                && (endDate == null || archivedOn.isBefore(endDate))) endDate = archivedOn;
+            LocalDate next = nextUnpaidOccurrence(oldNextDue,
+                Objects.toString(schedule.get("frequency"), ""),
+                ((Number) schedule.get("anchor_day")).intValue(), endDate,
+                recurringPausePeriods(recurringId), recurringPaidDates(recurringId), true);
+            db.update("UPDATE recurring SET next_due=? WHERE id=?", next, recurringId);
+            log(actor, "ADVANCE", "recurring", recurringId,
+                Map.of("next_due", oldNextDue.toString()), Map.of("next_due", next.toString()));
+        }
         return Map.of("id", expenseId);
     }
 
@@ -2157,7 +2267,18 @@ public class ClinicApi {
         if (t.equals("exercises")) validateExerciseLibraryRecord(v, null);
         if (t.equals("services")) ensureUniqueServiceName(v, null);
         if (t.equals("categories")) ensureUniqueExpenseCategory(v, null, -1);
-        if (t.equals("recurring")) requireActiveExpenseCategory(v.get("category_id"));
+        if (t.equals("recurring")) {
+            requireActiveExpenseCategory(v.get("category_id"));
+            LocalDate firstDue = Objects.requireNonNull(localDate(v.get("next_due")));
+            LocalDate endDate = localDate(v.get("end_date"));
+            if (endDate != null && endDate.isBefore(firstDue)) {
+                throw bad("The end date cannot be earlier than the first scheduled occurrence.");
+            }
+            v.put("first_due", firstDue);
+            v.put("anchor_day", firstDue.getDayOfMonth());
+            v.put("active", true);
+            v.put("archived", false);
+        }
         if (t.equals("patients")) {
             if (!truth(v.get("consent"))) throw bad("Privacy consent is required");
             lockPatientRegistration(v);
@@ -2336,6 +2457,73 @@ public class ClinicApi {
                 v.put("active", active);
             }
         }
+        if (t.equals("recurring")) {
+            LocalDate today = LocalDate.now(CLINIC_TIME_ZONE);
+            boolean wasActive = truth(old.get("active"));
+            boolean wasArchived = truth(old.get("archived"));
+            boolean archiveRequested = truth(v.get("archived")) && !wasArchived;
+            boolean resumeAdjustedNextDue = false;
+            if (wasArchived) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Archived recurring schedules are read-only.");
+            }
+            if (v.containsKey("frequency")
+                && !Set.of("Weekly", "Every Two Weeks", "Monthly", "Quarterly", "Semi-annually", "Annually")
+                    .contains(v.get("frequency"))) {
+                throw bad("Choose a valid recurrence frequency.");
+            }
+            if (v.containsKey("end_date") && localDate(v.get("end_date")) != null
+                && localDate(v.get("end_date")).isBefore(Objects.requireNonNull(localDate(merged.get("first_due"))))) {
+                throw bad("The end date cannot be earlier than the first scheduled occurrence.");
+            }
+            if (archiveRequested) {
+                v.put("active", false);
+                v.put("archived_on", today);
+            }
+            if (v.containsKey("active") && !archiveRequested) {
+                boolean willBeActive = truth(v.get("active"));
+                if (wasActive && !willBeActive) {
+                    db.update("""
+                        INSERT INTO recurring_pause_periods(recurring_id,paused_on)
+                        SELECT ?,? WHERE NOT EXISTS (
+                            SELECT 1 FROM recurring_pause_periods WHERE recurring_id=? AND resumed_on IS NULL
+                        )
+                        """, rid, today, rid);
+                } else if (!wasActive && willBeActive) {
+                    int closed = db.update("""
+                        UPDATE recurring_pause_periods SET resumed_on=?
+                        WHERE recurring_id=? AND resumed_on IS NULL
+                        """, today, rid);
+                    if (closed > 0) {
+                        LocalDate start = Objects.requireNonNull(localDate(merged.get("next_due")));
+                        LocalDate endDate = localDate(merged.get("end_date"));
+                        if (truth(merged.get("archived")) && localDate(merged.get("archived_on")) != null
+                            && (endDate == null || localDate(merged.get("archived_on")).isBefore(endDate))) {
+                            endDate = localDate(merged.get("archived_on"));
+                        }
+                        LocalDate next = nextUnpaidOccurrence(start,
+                            Objects.toString(merged.get("frequency"), ""),
+                            ((Number) merged.get("anchor_day")).intValue(), endDate,
+                            recurringPausePeriods(rid), recurringPaidDates(rid), true);
+                        v.put("next_due", next);
+                        merged.put("next_due", next);
+                        resumeAdjustedNextDue = true;
+                    }
+                }
+            }
+            if (v.containsKey("next_due")) {
+                LocalDate oldDue = Objects.requireNonNull(localDate(old.get("next_due")));
+                LocalDate newDue = Objects.requireNonNull(localDate(v.get("next_due")));
+                if (!newDue.equals(oldDue) && !resumeAdjustedNextDue) {
+                    if (!oldDue.isAfter(today)) {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "Resolve the current due occurrence before changing its schedule date.");
+                    }
+                    if (newDue.isBefore(today)) throw bad("The next scheduled date cannot be in the past.");
+                    v.put("anchor_day", newDue.getDayOfMonth());
+                }
+            }
+            if (!v.isEmpty() && v.containsKey("anchor_day")) merged.put("anchor_day", v.get("anchor_day"));
+        }
         if ((t.equals("expenses") || t.equals("recurring")) && v.containsKey("category_id")
             && id(v.get("category_id")) != id(old.get("category_id"))) requireActiveExpenseCategory(v.get("category_id"));
         if (t.equals("expenses")) {
@@ -2400,6 +2588,10 @@ public class ClinicApi {
             return Map.of("ok", true);
         }
         if (t.equals("income") && old.get("payment_id") != null) throw bad("Payment-linked income cannot be deleted directly");
+        if (t.equals("expenses") && old.get("recurring_id") != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Recurring expense entries are part of the schedule history and cannot be deleted.");
+        }
         if (t.equals("categories") && (counted("SELECT COUNT(*) FROM expenses WHERE category_id=?", rid) > 0
             || counted("SELECT COUNT(*) FROM recurring WHERE category_id=?", rid) > 0)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This category is in use. Deactivate it to keep the expense history.");

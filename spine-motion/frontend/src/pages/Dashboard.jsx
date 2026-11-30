@@ -6,6 +6,7 @@ import { PatientTreatmentSummaries } from './TreatmentNotes';
 import { today } from '../services/api';
 import { sumCents } from '../services/financialReport';
 import { paymentPeso } from '../services/paymentForm';
+import { unpaidOccurrenceDates } from '../services/recurringSchedule';
 import { appointmentDateValue, formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
 import { formatDateOnly, formatLocalDateTime } from '../services/dateTimeFormatting';
 import { canView, canWrite, canViewReports } from '../services/permissions';
@@ -47,6 +48,10 @@ export default function Dashboard({ user }) {
         .sort((a, b) => (a.visit_date + a.visit_time).localeCompare(b.visit_date + b.visit_time));
     const financial = !patient && (allowed('income') || allowed('expenses'));
     const bothFinancial = !patient && allowed('income') && allowed('expenses');
+    const recurringDue = get('recurring').flatMap(schedule => {
+        const dueDates = unpaidOccurrenceDates(schedule, get('expenses'), date);
+        return dueDates.length ? [{ ...schedule, next_due: dueDates[0] }] : [];
+    });
 
     return <>
         <Heading title={patient ? `Welcome, ${user.name}` : 'Clinic Dashboard'}
@@ -123,8 +128,8 @@ export default function Dashboard({ user }) {
                                 {canWrite(user, 'expenses') && !get('expenses').some(x => x.transaction_date === date) ? 'Record expense' : 'Review'}
                             </Link>
                         </div>}
-                        {allowed('recurring') && get('recurring').filter(x => x.next_due <= date).map(row => <div className="listrow" key={row.id}>
-                            <span>{row.description} due</span>{canWrite(user, 'recurring') && canWrite(user, 'expenses')
+                        {allowed('recurring') && recurringDue.map(row => <div className="listrow" key={row.id}>
+                            <span>{row.description} due {formatDateOnly(row.next_due)}</span>{canWrite(user, 'recurring') && canWrite(user, 'expenses')
                                 ? <Link to="/expenses" state={{ expenseOccurrence: row }} className="btn outline">Record Due Expense</Link>
                                 : <Link to="/recurring" className="btn outline">Review</Link>}
                         </div>)}

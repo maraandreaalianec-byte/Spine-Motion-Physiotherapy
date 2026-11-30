@@ -553,6 +553,12 @@
                 "label": "Reference number",
                 "type": "text",
                 "required": false
+            },
+            {
+                "key": "notes",
+                "label": "Notes",
+                "type": "textarea",
+                "required": false
             }
         ],
         "patient": false
@@ -589,8 +595,38 @@
                 "key": "frequency",
                 "label": "Frequency",
                 "type": "select",
-                "ref": "Weekly,Monthly,Yearly",
+                "ref": "Weekly,Every Two Weeks,Monthly,Quarterly,Semi-annually,Annually",
                 "required": true
+            },
+            {
+                "key": "end_date",
+                "label": "End date",
+                "type": "date",
+                "required": false
+            },
+            {
+                "key": "payee",
+                "label": "Payee / supplier",
+                "type": "text",
+                "required": false
+            },
+            {
+                "key": "notes",
+                "label": "Notes",
+                "type": "textarea",
+                "required": false
+            },
+            {
+                "key": "active",
+                "label": "Active",
+                "type": "checkbox",
+                "required": false
+            },
+            {
+                "key": "archived",
+                "label": "Archived",
+                "type": "checkbox",
+                "required": false
             }
         ],
         "patient": false

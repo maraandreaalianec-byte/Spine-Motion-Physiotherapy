@@ -52,7 +52,7 @@ export default function Expenses({ user }) {
     const rows = records.filter(row => (!filters.category || String(row.category_id) === filters.category)
         && (!filters.start || row.transaction_date >= filters.start) && (!filters.end || row.transaction_date <= filters.end)
         && (!query || query === String(row.id) || query === '#' + row.id ||
-            [row.category_name, row.description, row.payee, row.reference_no, row.payment_method]
+            [row.category_name, row.description, row.payee, row.reference_no, row.payment_method, row.notes]
                 .some(value => String(value ?? '').toLowerCase().includes(query))));
 
     useEffect(() => {
@@ -68,7 +68,8 @@ export default function Expenses({ user }) {
     useEffect(() => {
         if (!occurrence || !canRecordRecurring) return;
         setForm({ category_id: String(occurrence.category_id), description: occurrence.description, amount: occurrence.amount,
-            transaction_date: today(), payee: '', recurring_id: occurrence.id, recurring_due_date: occurrence.next_due,
+            transaction_date: today(), payee: occurrence.payee || '', notes: occurrence.notes || '',
+            recurring_id: occurrence.id, recurring_due_date: occurrence.next_due,
             request_id: window.crypto.randomUUID() });
         setReceipt(null);
         setRemoveReceipt(false);
@@ -80,7 +81,8 @@ export default function Expenses({ user }) {
 
     function openForm(row) {
         setForm(row ? { ...row, originalCategoryId: row.category_id } : {
-            category_id: '', description: '', amount: '', transaction_date: today(), payee: '', request_id: window.crypto.randomUUID(),
+            category_id: '', description: '', amount: '', transaction_date: today(), payee: '', notes: '',
+            request_id: window.crypto.randomUUID(),
         });
         setReceipt(null);
         setRemoveReceipt(false);
@@ -110,12 +112,12 @@ export default function Expenses({ user }) {
     function saveExpense(event) {
         event.preventDefault();
         return perform(async () => {
-            const { id, category_id, description, payee, amount, transaction_date, payment_method, reference_no,
+            const { id, category_id, description, payee, amount, transaction_date, payment_method, reference_no, notes,
                 recurring_id, recurring_due_date, request_id } = form;
             if (!String(category_id) || (!categories.some(row => String(row.id) === String(category_id) && row.active !== false)
                 && String(form.originalCategoryId) !== String(category_id))) throw new Error('Select an active expense category.');
             if ((paymentCents(amount) ?? 0n) <= 0n) throw new Error('Enter an amount greater than zero with up to two decimal places.');
-            const values = { category_id, description, payee, amount, transaction_date, payment_method, reference_no,
+            const values = { category_id, description, payee, amount, transaction_date, payment_method, reference_no, notes,
                 ...(id ? { remove_receipt: removeReceipt } : { request_id, recurring_id, recurring_due_date }) };
             let body = JSON.stringify(values);
             if (receipt) {
@@ -177,14 +179,15 @@ export default function Expenses({ user }) {
                     <thead><tr>{['ID', 'Category', 'Description', 'Payee', 'Amount (PHP)', 'Date', 'Receipt', 'Actions']
                         .map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
                     <tbody>{rows.map(row => <tr key={row.id}>
-                        <td>#{row.id}</td><td>{row.category_name}</td><td>{row.description || '—'}</td><td>{row.payee}</td>
+                        <td>#{row.id}</td><td>{row.category_name}</td><td>{row.description || '—'}
+                            {row.recurring_id && <small className="expense-recurring-label">Recurring · due {formatPaymentDate(row.recurring_due_date)}</small>}</td><td>{row.payee}</td>
                         <td>{paymentPeso(paymentCents(row.amount))}</td><td>{formatPaymentDate(row.transaction_date)}</td>
                         <td>{row.has_receipt ? 'Attached' : row.receipt_name ? 'Legacy reference' : '—'}</td>
                         <td><div className="actions">
                             <button type="button" className="btn outline" onClick={() => { setDetail(row.id); setPreview(false); }}>View</button>
                             {row.has_receipt && <button type="button" className="btn outline" onClick={() => { setDetail(row.id); setPreview(true); }}>View Receipt</button>}
                             {writable && <button type="button" className="btn outline" onClick={() => openForm(row)}>Edit</button>}
-                            {user.role === 'OWNER' && <button type="button" className="btn danger" disabled={busy} onClick={() => {
+                            {user.role === 'OWNER' && !row.recurring_id && <button type="button" className="btn danger" disabled={busy} onClick={() => {
                                 if (window.confirm(`Delete expense #${row.id}? This will be recorded in the audit log.`)) perform(async () => {
                                     await api(`${expensePath}/${row.id}`, { method: 'DELETE' });
                                     setNotice('Expense deleted.');
