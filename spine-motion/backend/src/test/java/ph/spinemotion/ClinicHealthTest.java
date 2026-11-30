@@ -51,6 +51,8 @@ class ClinicHealthTest {
         assertEquals(true, Objects.requireNonNull(response.getBody()).get("ready"));
         db.missingTable = "spine_motion.users";
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, api.health().getStatusCode());
+        db.missingTable = "spine_motion.user_profile_pictures";
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, api.health().getStatusCode());
     }
 
     private static class ReadinessJdbcTemplate extends JdbcTemplate {

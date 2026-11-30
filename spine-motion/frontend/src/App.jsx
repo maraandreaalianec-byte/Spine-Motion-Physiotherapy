@@ -9,6 +9,7 @@ import Records from './pages/Records';
 import TreatmentNotes from './pages/TreatmentNotes';
 import Reports from './pages/Reports';
 import Profile from './pages/Profile';
+import StaffProfile from './pages/StaffProfile';
 import { Audit, Imports, Password, StaffPermissions } from './pages/Admin';
 import Auth from './pages/Auth';
 import { canView, canViewReports } from './services/permissions';
@@ -117,7 +118,12 @@ export default function App() {
                     : <Records key={m} module={m} user={user} refreshAccess={refreshStaffAccess}/>}
             />)}
             {!patient && canView(user, 'patients') && <Route path="/patients/:id" element={<Profile user={user}/>}/>}
-            <Route path="/password" element={<Password />}/>
+            <Route path="/profile" element={user.role === 'STAFF'
+                ? <StaffProfile user={user} onProfileUpdated={refreshStaffAccess}/>
+                : <Navigate to="/" replace/>}/>
+            <Route path="/password" element={user.role === 'STAFF'
+                ? <Navigate to="/profile" replace/>
+                : <Password />}/>
             {canViewReports(user) && <Route path="/reports" element={<Reports user={user}/>}/>}
             {owner && <>
                 <Route path="/permissions" element={<StaffPermissions />}/>

@@ -9,6 +9,7 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.web.server.ResponseStatusException;
@@ -27,6 +28,11 @@ class ClinicAuthTest {
     private static final String ACTOR_LOOKUP =
         "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
     private static final String PATIENT_LOOKUP = "SELECT * FROM \"patients\" WHERE id=?";
+    private static final String PASSWORD_LOOKUP = "SELECT password_hash FROM users WHERE id=? FOR UPDATE";
+    private static final String PROFILE_PICTURE_LOOKUP =
+        "SELECT content_type,content FROM user_profile_pictures WHERE user_id=?";
+    private static final String PROFILE_PICTURE_UPDATED =
+        "SELECT updated_at FROM user_profile_pictures WHERE user_id=?";
 
     @Test
     void loginRestoresThePostgresUserFromTheSessionAndLogoutInvalidatesIt() throws Exception {
@@ -123,6 +129,98 @@ class ClinicAuthTest {
         assertEquals(12L, database.lastArguments[0]);
     }
 
+    @Test
+    void passwordChangeRequiresTheCurrentPasswordMatchingConfirmationAndANewPassword() throws Exception {
+        var encoder = new BCryptPasswordEncoder();
+        var database = staffDatabase(encoder, "current fictional password");
+        var api = api(database, encoder);
+        var request = staffRequest();
+
+        assertEquals("Current password is incorrect.", assertThrows(ResponseStatusException.class,
+            () -> api.password(Map.of("current", "incorrect fictional password",
+                "password", "new fictional password", "confirmPassword", "new fictional password"), request))
+            .getReason());
+        assertEquals("Passwords do not match.", assertThrows(ResponseStatusException.class,
+            () -> api.password(Map.of("current", "current fictional password",
+                "password", "new fictional password", "confirmPassword", "different fictional password"), request))
+            .getReason());
+        assertEquals("New password must be different from your current password.", assertThrows(ResponseStatusException.class,
+            () -> api.password(Map.of("current", "current fictional password",
+                "password", "current fictional password", "confirmPassword", "current fictional password"), request))
+            .getReason());
+        assertTrue(database.updates.stream().noneMatch(sql -> sql.startsWith("UPDATE users SET password_hash")));
+
+        api.password(Map.of("current", "current fictional password",
+            "password", "new fictional password", "confirmPassword", "new fictional password"), request);
+        assertTrue(encoder.matches("new fictional password",
+            String.valueOf(database.userById.get("password_hash"))));
+        var login = api.login(Map.of("username", "test_staff", "password", "new fictional password",
+            "portal", "clinic"), new MockHttpServletRequest(), new MockHttpServletResponse());
+        assertEquals(HttpStatus.OK, login.getStatusCode());
+    }
+
+    @Test
+    void profilePictureUsesOnlyTheAuthenticatedAccountAndCanBeReplacedAndRemoved() throws Exception {
+        var encoder = new BCryptPasswordEncoder();
+        var database = staffDatabase(encoder, "current fictional password");
+        var api = api(database, encoder);
+        byte[] image = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xd9};
+        var upload = new MockMultipartFile("picture", "staff.jpg", "image/jpeg", image);
+
+        assertEquals(Map.of("ok", true), api.saveProfilePicture(upload, staffRequest()));
+        assertEquals(7L, database.profilePictureUserId);
+        var account = api.me(staffRequest());
+        assertEquals("Fictional Staff", account.get("name"));
+        assertEquals("STAFF", account.get("role"));
+        assertNotNull(account.get("profile_picture_updated_at"));
+        assertEquals("image/jpeg", database.profilePictureRows.get(0).get("content_type"));
+        var response = api.profilePicture(staffRequest());
+        assertArrayEquals(image, response.getBody());
+        assertEquals("nosniff", response.getHeaders().getFirst("X-Content-Type-Options"));
+
+        api.removeProfilePicture(staffRequest());
+        assertTrue(database.profilePictureRows.isEmpty());
+        assertNull(api.me(staffRequest()).get("profile_picture_updated_at"));
+    }
+
+    @Test
+    void profilePictureRejectsUnsupportedAndOversizedUploads() throws Exception {
+        var encoder = new BCryptPasswordEncoder();
+        var database = staffDatabase(encoder, "current fictional password");
+        var api = api(database, encoder);
+        var unsupported = new MockMultipartFile("picture", "document.txt", "text/plain", "not an image".getBytes());
+        assertEquals("Unsupported image format. Use JPG, JPEG, PNG, or WebP.",
+            assertThrows(ResponseStatusException.class,
+                () -> api.saveProfilePicture(unsupported, staffRequest())).getReason());
+
+        byte[] oversizedBytes = new byte[5 * 1024 * 1024 + 1];
+        var oversized = new MockMultipartFile("picture", "large.jpg", "image/jpeg", oversizedBytes);
+        assertEquals("Choose a JPG, JPEG, PNG, or WebP image up to 5 MB.",
+            assertThrows(ResponseStatusException.class,
+                () -> api.saveProfilePicture(oversized, staffRequest())).getReason());
+        assertTrue(database.updates.stream().noneMatch(sql -> sql.startsWith("INSERT INTO user_profile_pictures")));
+    }
+
+    private static AuthJdbcTemplate staffDatabase(BCryptPasswordEncoder encoder, String password) {
+        var database = new AuthJdbcTemplate();
+        database.userByUsername = user("STAFF", encoder.encode(password), null);
+        database.userByUsername.put("username", "test_staff");
+        database.userByUsername.put("name", "Fictional Staff");
+        database.userById = publicUser("STAFF", null);
+        database.userById.put("username", "test_staff");
+        database.userById.put("name", "Fictional Staff");
+        database.userById.put("password_hash", encoder.encode(password));
+        return database;
+    }
+
+    private static MockHttpServletRequest staffRequest() {
+        var request = new MockHttpServletRequest();
+        var session = new MockHttpSession();
+        session.setAttribute("uid", 7L);
+        request.setSession(session);
+        return request;
+    }
+
     private static ClinicApi api(AuthJdbcTemplate database, BCryptPasswordEncoder encoder)
             throws Exception {
         return new ClinicApi(database, encoder, new JsonMapper(), null,
@@ -152,11 +250,13 @@ class ClinicAuthTest {
         private Map<String, @Nullable Object> userByUsername;
         private Map<String, @Nullable Object> userById;
         private List<Map<String, @Nullable Object>> patientRows = List.of();
+        private List<Map<String, @Nullable Object>> profilePictureRows = List.of();
         private final List<String> queries = new ArrayList<>();
         private final List<String> updates = new ArrayList<>();
         private int usernameCount;
         private String lastQuery;
         private @Nullable Object[] lastArguments;
+        private long profilePictureUserId;
 
         @Override
         @NonNull
@@ -168,6 +268,16 @@ class ClinicAuthTest {
             queries.add(sql);
             if (USER_LOOKUP.equals(sql)) return userByUsername == null ? List.of() : List.of(userByUsername);
             if (ACTOR_LOOKUP.equals(sql)) return userById == null ? List.of() : List.of(userById);
+            if (PASSWORD_LOOKUP.equals(sql)) {
+                lastArguments = Objects.requireNonNull(args);
+                return userById == null ? List.of() : List.of(Map.of("password_hash", userById.get("password_hash")));
+            }
+            if (PROFILE_PICTURE_LOOKUP.equals(sql)) return profilePictureRows;
+            if (PROFILE_PICTURE_UPDATED.equals(sql)) {
+                if (profilePictureRows.isEmpty()) return List.of();
+                return List.of(Map.of("updated_at", profilePictureRows.get(0).get("updated_at")));
+            }
+            if ("SELECT module, access_level FROM staff_permissions".equals(sql)) return List.of();
             if (PATIENT_LOOKUP.equals(sql)) {
                 lastQuery = sql;
                 lastArguments = Objects.requireNonNull(args);
@@ -200,6 +310,21 @@ class ClinicAuthTest {
         @Override
         public int update(@NonNull String sql, @Nullable Object @Nullable ... args) {
             updates.add(sql);
+            if (sql.startsWith("UPDATE users SET password_hash")) {
+                userById.put("password_hash", Objects.requireNonNull(args)[0]);
+                if (userByUsername != null) userByUsername.put("password_hash", args[0]);
+            } else if (sql.startsWith("INSERT INTO user_profile_pictures")) {
+                Object[] values = Objects.requireNonNull(args);
+                profilePictureUserId = ((Number) values[0]).longValue();
+                var picture = new LinkedHashMap<String, @Nullable Object>();
+                picture.put("user_id", values[0]);
+                picture.put("content_type", values[1]);
+                picture.put("content", values[2]);
+                picture.put("updated_at", "test-version");
+                profilePictureRows = List.of(picture);
+            } else if (sql.startsWith("DELETE FROM user_profile_pictures")) {
+                profilePictureRows = List.of();
+            }
             return 1;
         }
     }

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { canView, canViewReports } from '../services/permissions';
+import { formatAccountRole, getUserInitials } from '../services/profile';
+import UserAvatar from './UserAvatar';
 
 const ICON_PATHS = {
     home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5Z',
@@ -57,22 +59,15 @@ const ROUTE_TITLES = {
     '/permissions': 'Staff permissions',
     '/audit': 'Security & audit log',
     '/password': 'Change password',
+    '/profile': 'Profile',
 };
-
-function initials(name) {
-    return String(name || 'SM')
-        .trim()
-        .split(/\s+/)
-        .slice(0, 2)
-        .map(part => part[0]?.toUpperCase() || '')
-        .join('') || 'SM';
-}
 
 export default function Layout({ user, onLogout, children }) {
     const [open, setOpen] = useState(false);
     const { pathname } = useLocation();
     const patient = user.role === 'PATIENT',
-        owner = user.role === 'OWNER';
+        owner = user.role === 'OWNER',
+        staff = user.role === 'STAFF';
     const groups = patient
         ? {
               'Patient portal': [
@@ -153,16 +148,24 @@ export default function Layout({ user, onLogout, children }) {
                     ))}
                 </nav>
                 <div className="sidefoot">
-                    <div className="sidefoot-user">
-                        <span className="sidefoot-avatar" aria-hidden="true">{initials(user.name)}</span>
+                    {staff ? <NavLink to="/profile" className="sidefoot-profile"
+                        aria-label={`Profile for ${user.name}, ${formatAccountRole(user.role)} account`}
+                        onClick={() => setOpen(false)}>
+                        <UserAvatar user={user} />
+                        <span className="sidefoot-profile-copy">
+                            <b>{user.name}</b>
+                            <span className="sidefoot-role">Profile · {formatAccountRole(user.role)}</span>
+                        </span>
+                    </NavLink> : <div className="sidefoot-user">
+                        <span className="sidefoot-avatar" aria-hidden="true">{getUserInitials(user.name)}</span>
                         <div>
                             <b>{user.name}</b>
                             <p className="sidefoot-role">{user.role}</p>
                         </div>
-                    </div>
-                    <NavLink to="/password" onClick={() => setOpen(false)}>
+                    </div>}
+                    {!staff && <NavLink to="/password" onClick={() => setOpen(false)}>
                         Change password
-                    </NavLink>
+                    </NavLink>}
                     <button className="btn secondary" onClick={onLogout}>
                         Sign out
                     </button>

@@ -4,7 +4,7 @@ React / Vite + Java 17 / Spring Boot 4.2.0 + Spring Security / JDBC + Supabase P
 
 ## Important: verification status
 
-`mvn verify` passed 26 backend tests. All nine frontend checks and the Vite production build passed. The updated React Router lockfile returned zero findings in `npm audit`. Authentication, Staff permissions, concurrent bookings, billing, receipts, and dashboard navigation were exercised using fictional records in disposable PostgreSQL. The hosted Supabase project was outside this verification run. See `docs/requirements-coverage.md` for the earlier workbook coverage review.
+`mvn verify` passed 55 backend tests. All frontend Node regression scripts and the Vite production build passed. Authentication, Staff permissions, concurrent bookings, billing, receipts, and dashboard navigation were exercised using fictional records in disposable PostgreSQL. The hosted Supabase project was outside this verification run. See `docs/requirements-coverage.md` for the earlier workbook coverage review.
 
 ## 1. Prepare Windows / VS Code
 
@@ -44,7 +44,7 @@ Enter an initial owner password (at least 12 characters, maximum 72 UTF-8 bytes)
 Invoke-RestMethod http://127.0.0.1:8080/api/health
 ```
 
-Expected when ready: `backend`, `database`, `schema`, and `ready` are all `True`. The endpoint runs `SELECT 1` and checks the required schema and 20 tables with SELECT privileges. It returns HTTP 503 when those checks fail.
+Expected when ready: `backend`, `database`, `schema`, and `ready` are all `True`. The endpoint runs `SELECT 1` and checks the required schema and 24 tables with SELECT privileges. It returns HTTP 503 when those checks fail.
 
 To run the standalone, read-only `DatabaseCheck.java` utility, use a PowerShell session that already has the `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` environment variables set. From `backend`:
 
@@ -74,6 +74,7 @@ Open http://localhost:5173. Vite proxies `/api` to `http://127.0.0.1:8080`. Keep
 ## 5. Verify accounts and persistence
 
 - Clinic personnel: sign in with the existing owner credentials. Staff registration requires valid owner credentials; the owner can also manage users and staff permissions from the clinic dashboard.
+- Staff can open **Profile** from the account section to view their account details, upload or remove their profile picture, and change their password. Profile pictures are kept in the private `spine_motion.user_profile_pictures` table and are served through the authenticated Java API.
 - Patient: register a fictional patient on a disposable test database, confirm consent and password confirmation, then verify the Patient Dashboard appears. Logout, login again, refresh the page and check `/api/me`.
 - The account and patient record are inserted together in a database transaction. Passwords are BCrypt hashes. A duplicate username or other integrity failure rolls back the transaction.
 - Use Supabase SQL Editor with `docs/verify-accounts.sql` to check accounts, patient links, appointments, payments, income, expenses and permissions. Custom accounts will not appear under Supabase Authentication > Users; they are in `spine_motion.users`.

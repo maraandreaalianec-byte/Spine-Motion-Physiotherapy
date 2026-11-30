@@ -43,6 +43,7 @@ public class ClinicApi {
     private static final String TEMPORARY_PATIENT_PASSWORD = "123456";
     private static final String ACTIVATION_USER = "activationUser";
     private static final String ACTIVATION_DEADLINE = "activationDeadline";
+    private static final long MAX_PROFILE_PICTURE_BYTES = 5L * 1024 * 1024;
     private static final SecureRandom ACTIVATION_RANDOM = new SecureRandom();
     private final JdbcTemplate db;
     private final PasswordEncoder enc;
@@ -152,7 +153,8 @@ public class ClinicApi {
                 var tables = List.of("users", "patients", "services", "appointments", "notes",
                     "exercises", "programs", "messages", "bills", "payments", "income", "expenses",
                     "categories", "recurring", "reminders", "alerts", "audit_log", "staff_permissions",
-                    "expense_receipts", "appointment_reminder_deliveries", "note_amendments", "message_hides", "message_revisions");
+                    "expense_receipts", "user_profile_pictures", "appointment_reminder_deliveries",
+                    "note_amendments", "message_hides", "message_revisions");
                 schema = Boolean.TRUE.equals(db.queryForObject(
                     "SELECT current_schema() = 'spine_motion' AND to_regnamespace('spine_motion') IS NOT NULL",
                     Boolean.class));
@@ -407,7 +409,90 @@ public class ClinicApi {
 
     @GetMapping("/me")
     public Map<String, Object> me(HttpServletRequest r) {
-        return actor(r);
+        var account = actor(r);
+        var pictures = db.queryForList(
+            "SELECT updated_at FROM user_profile_pictures WHERE user_id=?", account.get("id"));
+        account.put("profile_picture_updated_at",
+            pictures.isEmpty() ? null : pictures.get(0).get("updated_at"));
+        return account;
+    }
+
+    @GetMapping("/profile-picture")
+    public ResponseEntity<byte[]> profilePicture(HttpServletRequest request) {
+        var account = actor(request);
+        var pictures = db.queryForList(
+            "SELECT content_type,content FROM user_profile_pictures WHERE user_id=?", account.get("id"));
+        if (pictures.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Profile picture not found");
+        }
+        var picture = pictures.get(0);
+        return ResponseEntity.ok()
+            .contentType(MediaType.parseMediaType(String.valueOf(picture.get("content_type"))))
+            .cacheControl(CacheControl.noStore())
+            .header("X-Content-Type-Options", "nosniff")
+            .body((byte[]) picture.get("content"));
+    }
+
+    @PutMapping(path = "/profile-picture", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Transactional
+    public Map<String, Boolean> saveProfilePicture(@RequestPart("picture") MultipartFile picture,
+            HttpServletRequest request) throws java.io.IOException {
+        var account = actor(request);
+        if (picture.isEmpty() || picture.getSize() > MAX_PROFILE_PICTURE_BYTES) {
+            throw bad("Choose a JPG, JPEG, PNG, or WebP image up to 5 MB.");
+        }
+        byte[] content = picture.getBytes();
+        String contentType = profilePictureContentType(content);
+        String suppliedType = picture.getContentType();
+        if (suppliedType != null && !suppliedType.isBlank()
+            && !suppliedType.equalsIgnoreCase(contentType)
+            && !(contentType.equals("image/jpeg") && suppliedType.equalsIgnoreCase("image/jpg"))) {
+            throw bad("Unsupported image format. Use JPG, JPEG, PNG, or WebP.");
+        }
+        long userId = id(account.get("id"));
+        db.update("""
+            INSERT INTO user_profile_pictures(user_id,content_type,content,updated_at)
+            VALUES(?,?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET content_type=EXCLUDED.content_type,
+                content=EXCLUDED.content,updated_at=CURRENT_TIMESTAMP
+            """, userId, contentType, content);
+        log(account, "PROFILE_PICTURE_CHANGED", "user_profile_pictures", userId, null,
+            Map.of("content_type", contentType, "size_bytes", content.length));
+        return Map.of("ok", true);
+    }
+
+    @DeleteMapping("/profile-picture")
+    @Transactional
+    public Map<String, Boolean> removeProfilePicture(HttpServletRequest request) {
+        var account = actor(request);
+        long userId = id(account.get("id"));
+        db.update("DELETE FROM user_profile_pictures WHERE user_id=?", userId);
+        log(account, "PROFILE_PICTURE_REMOVED", "user_profile_pictures", userId, null, null);
+        return Map.of("ok", true);
+    }
+
+    private String profilePictureContentType(byte[] content) {
+        if (content.length >= 8
+            && (content[0] & 0xff) == 0x89 && content[1] == 0x50 && content[2] == 0x4e
+            && content[3] == 0x47 && content[4] == 0x0d && content[5] == 0x0a
+            && content[6] == 0x1a && content[7] == 0x0a) {
+            return "image/png";
+        }
+        if (content.length >= 4
+            && (content[0] & 0xff) == 0xff && (content[1] & 0xff) == 0xd8
+            && (content[2] & 0xff) == 0xff
+            && (content[content.length - 2] & 0xff) == 0xff
+            && (content[content.length - 1] & 0xff) == 0xd9) {
+            return "image/jpeg";
+        }
+        if (content.length >= 12 && content[0] == 'R' && content[1] == 'I'
+            && content[2] == 'F' && content[3] == 'F' && content[8] == 'W'
+            && content[9] == 'E' && content[10] == 'B' && content[11] == 'P') {
+            long riffSize = (content[4] & 0xffL) | ((content[5] & 0xffL) << 8)
+                | ((content[6] & 0xffL) << 16) | ((content[7] & 0xffL) << 24);
+            if (riffSize == content.length - 8L) return "image/webp";
+        }
+        throw bad("Unsupported image format. Use JPG, JPEG, PNG, or WebP.");
     }
 
     @PostMapping("/logout")
@@ -425,10 +510,17 @@ public class ClinicApi {
         var u = row("SELECT password_hash FROM users WHERE id=? FOR UPDATE", a.get("id"));
         String current = b.get("current");
         if (current == null || current.getBytes(StandardCharsets.UTF_8).length > 72
-            || !enc.matches(current, String.valueOf(u.get("password_hash")))) throw bad("Current password is incorrect");
+            || !enc.matches(current, String.valueOf(u.get("password_hash")))) {
+            throw bad("Current password is incorrect.");
+        }
         String p = b.get("password");
         if (p == null) throw bad("Password is required");
+        String confirmation = b.get("confirmPassword");
+        if (confirmation != null && !p.equals(confirmation)) throw bad("Passwords do not match.");
         validatePassword(p);
+        if (enc.matches(p, String.valueOf(u.get("password_hash")))) {
+            throw bad("New password must be different from your current password.");
+        }
         db.update("UPDATE users SET password_hash=?,password_changed_at=CURRENT_TIMESTAMP WHERE id=?", enc.encode(p), a.get("id"));
         log(a, "PASSWORD_CHANGED", "users", id(a.get("id")), null, null);
         return Map.of("ok", true);
@@ -2125,7 +2217,7 @@ public class ClinicApi {
 
         @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
         public ResponseEntity<?> fileTooLarge() {
-            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(Map.of("message", "Choose a receipt file up to 5 MB."));
+            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(Map.of("message", "Choose a supported file up to 5 MB."));
         }
 
         @ExceptionHandler({org.springframework.dao.DataAccessException.class, java.sql.SQLException.class})
