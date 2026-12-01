@@ -3197,7 +3197,25 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
 }
 
 .category-table {
-    min-width: 720px;
+    min-width: 820px;
+    table-layout: fixed;
+}
+
+.category-table :is(th, td):nth-child(1) {
+    width: 28%;
+}
+
+.category-table :is(th, td):nth-child(2) {
+    width: 15%;
+}
+
+.category-table :is(th, td):nth-child(3) {
+    width: 20%;
+}
+
+.category-table :is(th, td):nth-child(4) {
+    width: 37%;
+    text-align: right;
 }
 
 .category-table thead {
@@ -3216,6 +3234,11 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     color: var(--category-ink);
     font-size: 14px;
     font-weight: 600;
+}
+
+.category-actions {
+    justify-content: flex-end;
+    flex-wrap: nowrap;
 }
 
 .expense-categories-page .pill {
@@ -3265,72 +3288,22 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
 }
 
 .category-actions {
-    flex-wrap: wrap;
     align-items: center;
+    white-space: nowrap;
 }
 
-.category-action-menu {
-    position: relative;
+.category-delete-wrap {
+    display: inline-flex;
 }
 
-.category-menu-trigger {
-    display: grid;
-    width: 36px;
-    height: 36px;
-    place-items: center;
-    border: 1px solid var(--category-border);
-    border-radius: 9px;
-    background: #fff;
-    color: var(--category-primary);
-    font-size: 22px;
-    line-height: 1;
-    cursor: pointer;
+.category-delete-wrap .btn.danger:disabled {
+    color: #747d73;
+    background: #eef0ec;
+    border-color: #d4d9d1;
+    opacity: 1;
+    cursor: not-allowed;
 }
 
-.category-menu-trigger:hover,
-.category-menu-trigger:focus-visible {
-    background: var(--category-bg);
-}
-
-.category-menu-items {
-    position: absolute;
-    z-index: 20;
-    top: calc(100% + 5px);
-    right: 0;
-    display: grid;
-    min-width: 144px;
-    padding: 5px;
-    border: 1px solid var(--category-border);
-    border-radius: 10px;
-    background: #fff;
-    box-shadow: 0 8px 20px rgb(18 32 23 / 12%);
-}
-
-.category-menu-items button {
-    padding: 8px 10px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--category-ink);
-    text-align: left;
-    cursor: pointer;
-}
-
-.category-menu-items button:hover,
-.category-menu-items button:focus-visible {
-    background: var(--category-bg);
-}
-
-.category-menu-popover {
-    position: fixed;
-    top: auto;
-    right: auto;
-    z-index: 1200;
-}
-
-.category-menu-items .danger-text {
-    color: #a33b37;
-}
 
 .category-view-heading {
     display: flex;

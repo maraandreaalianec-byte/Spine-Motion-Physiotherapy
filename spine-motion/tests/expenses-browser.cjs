@@ -569,13 +569,11 @@ async function verify() {
         await dialog(page).getByRole('button', { name: 'Save category', exact: true }).click();
         await page.getByRole('status').filter({ hasText: 'Category added.' }).waitFor();
         assert.equal((await api(owner, categories)).find(category => category.name === unusedCategory).status, 'Active');
-        await categoryRow(unusedCategory).getByRole('button', { name: `More actions for ${unusedCategory}` }).click();
-        await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+        await categoryRow(unusedCategory).getByRole('button', { name: `Delete ${unusedCategory}`, exact: true }).click();
         await dialog(page).getByRole('button', { name: 'Delete category', exact: true }).click();
         await page.getByRole('status').filter({ hasText: 'Category deleted.' }).waitFor();
         assert.equal((await api(owner, categories)).some(category => category.name === unusedCategory), false);
-        await categoryRow(testCategory).getByRole('button', { name: `More actions for ${testCategory}` }).click();
-        await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+        await categoryRow(testCategory).getByRole('button', { name: `Edit ${testCategory}`, exact: true }).click();
         await dialog(page).getByLabel('Category name').fill(renamed);
         const editStatus = dialog(page).getByLabel('Status', { exact: true });
         assert.deepEqual(await editStatus.locator('option').allTextContents(),
@@ -586,13 +584,13 @@ async function verify() {
         await page.getByRole('status').filter({ hasText: 'Category updated.' }).waitFor();
         assert.equal((await api(owner, categories)).find(category => category.name === renamed).status, 'Overdue');
         await categoryRow(renamed).getByText('Overdue', { exact: true }).waitFor();
-        await categoryRow(renamed).getByRole('button', { name: `More actions for ${renamed}` }).click();
-        assert.equal(await page.getByRole('menuitem', { name: 'Delete', exact: true }).count(), 0);
-        await page.getByRole('menuitem', { name: 'Activate', exact: true }).click();
+        const linkedDelete = categoryRow(renamed).getByRole('button', { name: `Delete ${renamed}`, exact: true });
+        assert.equal(await linkedDelete.count(), 1);
+        assert.equal(await linkedDelete.isDisabled(), true);
+        await categoryRow(renamed).getByRole('button', { name: `Reactivate ${renamed}`, exact: true }).click();
         await page.getByRole('status').filter({ hasText: 'Category activated.' }).waitFor();
         await categoryRow(renamed).getByText('Active', { exact: true }).waitFor();
-        await categoryRow(renamed).getByRole('button', { name: `More actions for ${renamed}` }).click();
-        await page.getByRole('menuitem', { name: 'Deactivate', exact: true }).click();
+        await categoryRow(renamed).getByRole('button', { name: `Deactivate ${renamed}`, exact: true }).click();
         await page.getByRole('status').filter({ hasText: 'Category deactivated.' }).waitFor();
         await categoryRow(renamed).getByText('Inactive', { exact: true }).waitFor();
         await api(owner, categories + '/' + categoryId, 'DELETE', undefined, 409);
@@ -613,9 +611,15 @@ async function verify() {
         assert.ok(await dialog(staff.page).evaluate(node => node.scrollHeight > node.clientHeight && node.getBoundingClientRect().width <= innerWidth));
         await staff.page.goto('/categories');
         await staff.page.getByRole('heading', { name: 'Expense categories', exact: true }).waitFor();
+        assert.equal(await staff.page.getByRole('link', { name: 'Alerts', exact: true }).count(), 0);
+        await staff.page.goto('/alerts');
+        await staff.page.waitForURL(url => url.pathname === '/');
+        assert.equal(await staff.page.getByRole('heading', { name: 'Alerts', exact: true }).count(), 0);
         assert.equal(await staff.page.getByRole('button', { name: '+ Add category', exact: true }).count(), 0);
         assert.equal(await staff.page.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
         assert.equal(await staff.page.getByRole('button', { name: 'Deactivate', exact: true }).count(), 0);
+        assert.equal(await staff.page.getByRole('columnheader', { name: 'Recurring schedules', exact: true }).count(), 0);
+        assert.equal(await staff.page.getByRole('columnheader').count(), 4);
         assert.ok(await staff.page.locator('.category-table-wrap').evaluate(node =>
             node.scrollWidth > node.clientWidth && node.getBoundingClientRect().width <= innerWidth));
 

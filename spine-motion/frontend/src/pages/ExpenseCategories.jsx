@@ -1,5 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Heading, Modal, Status, useData } from '../components/Common';
 import { api } from '../services/api';
@@ -24,64 +23,15 @@ export default function ExpenseCategories({ user }) {
     const [filter, setFilter] = useState('all');
     const [form, setForm] = useState(null);
     const [viewTarget, setViewTarget] = useState(null);
-    const [openMenuId, setOpenMenuId] = useState(null);
-    const [menuPosition, setMenuPosition] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [formError, setFormError] = useState('');
     const [actionError, setActionError] = useState('');
     const [notice, setNotice] = useState('');
     const [busy, setBusy] = useState(false);
     const inFlight = useRef(false);
-    const menuRef = useRef(null);
-    const menuTriggerRef = useRef(null);
     const categories = data[categoriesPath] || [];
     const expenses = data['/records/expenses'] || [];
     const recurring = data['/records/recurring'] || [];
-    const openCategory = categories.find(category => category.id === openMenuId);
-
-    function closeCategoryMenu(returnFocus = false) {
-        setOpenMenuId(null);
-        setMenuPosition(null);
-        if (returnFocus) menuTriggerRef.current?.focus();
-    }
-
-    function toggleCategoryMenu(category, event) {
-        if (openMenuId === category.id) {
-            closeCategoryMenu();
-            return;
-        }
-        const bounds = event.currentTarget.getBoundingClientRect();
-        const menuWidth = 160;
-        const menuHeight = owner ? 126 : 90;
-        const left = Math.max(8, Math.min(bounds.right - menuWidth, window.innerWidth - menuWidth - 8));
-        const top = bounds.bottom + menuHeight + 8 <= window.innerHeight
-            ? bounds.bottom + 4 : Math.max(8, bounds.top - menuHeight - 4);
-        setMenuPosition({ top, left });
-        setOpenMenuId(category.id);
-    }
-
-    useEffect(() => {
-        if (openMenuId == null) return undefined;
-        const handlePointerDown = event => {
-            if (menuRef.current?.contains(event.target) || menuTriggerRef.current?.contains(event.target)) return;
-            closeCategoryMenu();
-        };
-        const handleKeyDown = event => {
-            if (event.key === 'Escape') closeCategoryMenu(true);
-        };
-        const closeOnScrollOrResize = () => closeCategoryMenu();
-        document.addEventListener('pointerdown', handlePointerDown);
-        document.addEventListener('keydown', handleKeyDown);
-        window.addEventListener('scroll', closeOnScrollOrResize, true);
-        window.addEventListener('resize', closeOnScrollOrResize);
-        menuRef.current?.querySelector('[role="menuitem"]')?.focus();
-        return () => {
-            document.removeEventListener('pointerdown', handlePointerDown);
-            document.removeEventListener('keydown', handleKeyDown);
-            window.removeEventListener('scroll', closeOnScrollOrResize, true);
-            window.removeEventListener('resize', closeOnScrollOrResize);
-        };
-    }, [openMenuId]);
 
     const usage = new Map();
     for (const category of categories) {
@@ -234,11 +184,13 @@ export default function ExpenseCategories({ user }) {
                     <table className="category-table">
                         <thead><tr>
                             <th scope="col">Category</th><th scope="col">Status</th>
-                            <th scope="col">Expense activity</th><th scope="col">Recurring schedules</th>
-                            <th scope="col">Actions</th>
+                            <th scope="col">Expense activity</th><th scope="col">Actions</th>
                         </tr></thead>
                         <tbody>{rows.map(category => {
                             const totals = usage.get(String(category.id));
+                            const deleteRestricted = loading || !!error
+                                || !canViewExpenses || !canViewRecurring
+                                || (totals.expenseCount > 0 || totals.recurringCount > 0);
                             return <tr key={category.id}>
                                 <td><strong className="category-name">{category.name}</strong></td>
                                 <td><Status value={expenseCategoryStatus(category)}/></td>
@@ -246,20 +198,34 @@ export default function ExpenseCategories({ user }) {
                                     <strong>{totals.expenseCount}</strong>
                                     <small>{paymentPeso(totals.expenseTotal)} recorded</small>
                                 </span> : '—'}</td>
-                                <td>{canViewRecurring ? totals.recurringCount : '—'}</td>
                                 <td><div className="actions category-actions">
                                     <button type="button" className="btn outline" aria-label={`View ${category.name}`}
                                         onClick={() => setViewTarget(category)}>View</button>
-                                    {(writable || owner) && <div className="category-action-menu">
-                                        <button type="button" className="category-menu-trigger"
-                                            aria-label={`More actions for ${category.name}`} aria-haspopup="menu"
-                                            title="More category actions" aria-expanded={String(openMenuId === category.id)}
-                                            aria-controls={openMenuId === category.id ? `category-menu-${category.id}` : undefined}
-                                            ref={openMenuId === category.id ? menuTriggerRef : null} disabled={busy}
-                                            onClick={event => toggleCategoryMenu(category, event)}>
-                                            <span aria-hidden="true">⋯</span>
+                                    {(writable || owner) && <>
+                                        <button type="button" className="btn outline" disabled={busy}
+                                            aria-label={`Edit ${category.name}`}
+                                            onClick={() => openForm(category)}>Edit</button>
+                                        <button type="button" className="btn outline" disabled={busy}
+                                            aria-label={`${expenseCategoryStatus(category) === 'Active' ? 'Deactivate' : 'Reactivate'} ${category.name}`}
+                                            onClick={() => toggleCategory(category)}>
+                                            {expenseCategoryStatus(category) === 'Active' ? 'Deactivate' : 'Reactivate'}
                                         </button>
-                                    </div>}
+                                    </>}
+                                    {owner && <span className="category-delete-wrap"
+                                        title={deleteRestricted
+                                            ? 'This category is linked to existing expenses or recurring schedules and cannot be deleted. Deactivate it instead to preserve financial history.'
+                                            : undefined}>
+                                        <button type="button" className="btn danger" disabled={busy || deleteRestricted}
+                                            aria-label={`Delete ${category.name}`}
+                                            aria-description={deleteRestricted
+                                                ? 'This category is linked to existing expenses or recurring schedules and cannot be deleted. Deactivate it instead to preserve financial history.'
+                                                : undefined}
+                                            onClick={() => {
+                                                if (deleteRestricted) return;
+                                                setActionError('');
+                                                setDeleteTarget(category);
+                                            }}>Delete</button>
+                                    </span>}
                                 </div></td>
                             </tr>;
                         })}</tbody>
@@ -273,27 +239,6 @@ export default function ExpenseCategories({ user }) {
                 </div>}
             <p className="category-history-note">Categories linked to expenses or recurring schedules are retained for financial history. Deactivate them instead of deleting.</p>
         </section>
-        {openCategory && menuPosition && createPortal(<div id={`category-menu-${openCategory.id}`}
-            ref={menuRef} className="category-menu-items category-menu-popover" role="menu"
-            aria-label={`Actions for ${openCategory.name}`} style={{ top: menuPosition.top, left: menuPosition.left }}>
-            {writable && <>
-                <button type="button" role="menuitem" onClick={() => {
-                    closeCategoryMenu();
-                    openForm(openCategory);
-                }}>Edit</button>
-                <button type="button" role="menuitem" disabled={busy} onClick={() => {
-                    closeCategoryMenu();
-                    toggleCategory(openCategory);
-                }}>{expenseCategoryStatus(openCategory) === 'Active' ? 'Deactivate' : 'Activate'}</button>
-            </>}
-            {owner && !(canViewExpenses && (usage.get(String(openCategory.id))?.expenseCount > 0)
-                || canViewRecurring && (usage.get(String(openCategory.id))?.recurringCount > 0))
-                && <button type="button" role="menuitem" className="danger-text" disabled={busy} onClick={() => {
-                    closeCategoryMenu();
-                    setActionError('');
-                    setDeleteTarget(openCategory);
-                }}>Delete</button>}
-        </div>, document.body)}
         {viewTarget && <Modal title="Expense category details" close={() => setViewTarget(null)} className="category-modal">
             <div className="category-view-heading">
                 <h3>{viewTarget.name}</h3>

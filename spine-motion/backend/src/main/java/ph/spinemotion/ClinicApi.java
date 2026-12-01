@@ -2648,7 +2648,8 @@ public class ClinicApi {
         }
         if (t.equals("categories") && (counted("SELECT COUNT(*) FROM expenses WHERE category_id=?", rid) > 0
             || counted("SELECT COUNT(*) FROM recurring WHERE category_id=?", rid) > 0)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "This category is in use. Deactivate it to keep the expense history.");
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "This expense category cannot be deleted because it is linked to existing financial records. Please deactivate the category instead.");
         }
         if (t.equals("recurring") && counted("SELECT COUNT(*) FROM expenses WHERE recurring_id=?", rid) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This schedule has recorded expenses and must be kept for financial history.");

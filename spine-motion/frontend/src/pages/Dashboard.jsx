@@ -17,7 +17,7 @@ export default function Dashboard({ user }) {
     const allowed = module => canView(user, module);
     const paths = [
         'patients', 'appointments', 'bills', 'programs',
-        ...(patient ? ['messages', 'payments'] : ['income', 'expenses', 'recurring', 'alerts']),
+        ...(patient ? ['messages', 'payments'] : ['income', 'expenses', 'recurring']),
     ].filter(allowed).map(module => '/records/' + module);
     const { data, error, loading, refresh, syncNow, syncError } = useData(paths, patient && allowed('appointments')
         ? { key: '/records/appointments', endpoint: '/appointments/sync' }
@@ -79,7 +79,7 @@ export default function Dashboard({ user }) {
                     </>}
                 </>}
                 {allowed('bills') && <Stat label="Outstanding balance" value={paymentPeso(sumCents(unpaid, 'balance'))} note={`${unpaid.length} bills`}/>}
-            </div>
+                </div>
             {financial && <>
                 <div className="pagehead">
                     <h2>Financial overview</h2>
@@ -113,8 +113,8 @@ export default function Dashboard({ user }) {
                         <Link className="btn outline" to="/messages">{get('messages').length ? 'Messages' : 'Contact clinic'}</Link>
                         <Link className="btn outline" to="/bills">{unpaid.length ? 'View bills' : 'Bills (All paid)'}</Link>
                         <Link className="btn outline" to="/payments">Payment history</Link>
-                    </div>
-                </section> : (['bills', 'expenses', 'recurring', 'alerts'].some(allowed)) && <section className="card">
+                </div>
+                </section> : (['bills', 'expenses', 'recurring'].some(allowed)) && <section className="card">
                     <h2>Needs attention</h2>
                     <div className="stack">
                         {allowed('bills') && allowed('appointments') && <div className="listrow">
@@ -133,7 +133,6 @@ export default function Dashboard({ user }) {
                                 ? <Link to="/expenses" state={{ expenseOccurrence: row }} className="btn outline">Record Due Expense</Link>
                                 : <Link to="/recurring" className="btn outline">Review</Link>}
                         </div>)}
-                        {allowed('alerts') && <Link className="btn outline" to="/alerts">View clinic alerts</Link>}
                     </div>
                 </section>}
             </div>

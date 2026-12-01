@@ -663,25 +663,6 @@
         ],
         "patient": false
     },
-    "alerts": {
-        "title": "Alerts",
-        "fields": [
-            {
-                "key": "description",
-                "label": "Description",
-                "type": "text",
-                "required": true
-            },
-            {
-                "key": "status",
-                "label": "Status",
-                "type": "select",
-                "ref": "Pending,Resolved",
-                "required": true
-            }
-        ],
-        "patient": false
-    },
     "users": {
         "title": "User management",
         "fields": [
