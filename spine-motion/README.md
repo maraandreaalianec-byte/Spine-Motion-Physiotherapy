@@ -2,13 +2,11 @@
 
 React / Vite + Java 17 / Spring Boot 4.2.0 + Spring Security / JDBC + Supabase PostgreSQL. Owner and Staff share the Clinic Dashboard; Patient uses the Patient Dashboard. All accounts use the custom Java authentication system, not Supabase Auth.
 
-## Important: verification status
-
-`mvn verify` passed 55 backend tests. All frontend Node regression scripts and the Vite production build passed. Authentication, Staff permissions, concurrent bookings, billing, receipts, and dashboard navigation were exercised using fictional records in disposable PostgreSQL. The hosted Supabase project was outside this verification run. See `docs/requirements-coverage.md` for the earlier workbook coverage review.
+See [requirements and verification coverage](docs/requirements-coverage.md) for the workbook mapping and open requirements. Use a disposable PostgreSQL database for tests that create, change, or delete records.
 
 ## 1. Prepare Windows / VS Code
 
-1. Extract this ZIP to a new folder. Open the `spine-motion` folder in VS Code. Do not overwrite your previous working copy before backing it up.
+1. Open the `spine-motion` folder in VS Code.
 2. Install JDK 17 or 21, Apache Maven 3.9+, and Node.js 22. Check in a new PowerShell terminal:
    ```powershell
    java -version
@@ -17,7 +15,7 @@ React / Vite + Java 17 / Spring Boot 4.2.0 + Spring Security / JDBC + Supabase P
    npm -v
    ```
    The project compiles for Java 17. Spring Boot also supports the Java 21 and Java 26 runtimes. If Maven is not recognized, add Maven's `bin` folder to PATH and reopen VS Code. Do not use MySQL.
-3. In Supabase Dashboard, ensure the project is active and the Session pooler settings match the provided host/port/user. Back up your database before migrations. Never place the database password in frontend files, a public repository, chat, or a command-line argument. Rotate any previously shared password.
+3. Confirm the active Supabase project and Session pooler settings in the dashboard. The backend uses SSL, PostgreSQL on port 5432, and the private `spine_motion` schema. Keep that schema out of exposed Data API schemas. Supply the database password separately to JDBC through `DB_PASSWORD` with its original characters. Back up existing data before migrations.
 
 ## 2. Start the backend (Terminal 1)
 
@@ -44,7 +42,7 @@ Enter an initial owner password (at least 12 characters, maximum 72 UTF-8 bytes)
 Invoke-RestMethod http://127.0.0.1:8080/api/health
 ```
 
-Expected when ready: `backend`, `database`, `schema`, and `ready` are all `True`. The endpoint runs `SELECT 1` and checks the required schema and 24 tables with SELECT privileges. It returns HTTP 503 when those checks fail.
+Expected when ready: `backend`, `database`, `schema`, and `ready` are all `True`. The endpoint runs `SELECT 1` and verifies access to the required tables. It returns HTTP 503 if a check fails. Run [aggregate integrity checks](backend/tools/system-integrity.sql) in a trusted read-only SQL session to check foreign keys, account ownership, and payment reconciliation without returning individual patient records.
 
 To run the standalone, read-only `DatabaseCheck.java` utility, use a PowerShell session that already has the `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` environment variables set. From `backend`:
 
@@ -106,6 +104,14 @@ Open http://localhost:5173. Vite proxies `/api` to `http://127.0.0.1:8080`. Keep
 - Use Supabase SQL Editor with `docs/verify-accounts.sql` to check accounts, patient links, appointments, payments, income, expenses and permissions. Custom accounts will not appear under Supabase Authentication > Users; they are in `spine_motion.users`.
 - Restart the Java backend and confirm the fictional account and records remain. Session cookies are intentionally invalidated by a full server restart; persistent accounts are not.
 - Run `node tests/api-client.mjs`, `node tests/permissions-ui.mjs`, `node tests/appointment-services.mjs`, and `node tests/patient-search.mjs` at the root. For real integration tests, run `python tests/auth-smoke.py` and `python tests/permissions-smoke.py` **only on a disposable database**. The tests create fictional records. Read the prompts first.
+
+### Previous records import
+
+Sign in as Owner and open **Administration → Import records**. Export the source sheet as UTF-8 CSV. Use the headers shown above the file picker, ISO dates (`YYYY-MM-DD`), and verified application database IDs for references. Import up to 1,000 records and 2 MB per CSV. Check the candidates and warnings before confirming. Each successful row commits independently and keeps its historical dates. Review rejected rows before retrying.
+
+Import patients, services, and categories before dependent records. Import appointments before their treatment notes and bills, and bills before payments. Historical patients can be linked through the existing account provisioning action when authorized. For bills, the optional `amount` is the historical total after discount. Import collections through Payments so the associated income is created once. Use Income for independent income. Expense receipt filenames are references to source records and require a separate upload to make an attachment available. When two records match and there is no verified source identifier to distinguish them, review the conflict before entering another transaction.
+
+Run `node tests/record-import.mjs` for CSV parsing and preview checks. Run `python tests/record-import-smoke.py` against a fresh disposable clinic backend on a separate loopback port. Set `CLINIC_TEST_DISPOSABLE=yes`, `CLINIC_TEST_URL` to its API URL, and `CLINIC_TEST_OWNER_PASSWORD` to the disposable owner password. Use `--verify-restart` after restarting that fixture.
 
 ## 6. Common failure causes
 

@@ -1,25 +1,39 @@
 import { isClinicAppointmentTime } from './appointmentSchedule.js';
+import { appointmentTimeValue } from './appointmentDisplay.js';
+import { dateOnlyValue } from './dateTimeFormatting.js';
+
+export const importFileLimit = 2 * 1024 * 1024;
+const importRowLimit = 1000;
 
 export function parseRecordCsv(text, fields) {
+    text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
     const parsed = [];
-    let columns = [], value = '', quoted = false, line = 1, start = 1;
+    let columns = [], value = '', quoted = false, closed = false, line = 1, start = 1;
     for (let i = 0; i < text.length; i++) {
         const c = text[i];
-        if (c === '"') {
-            if (quoted && text[i + 1] === '"') {
+        if (quoted) {
+            if (c === '"' && text[i + 1] === '"') {
                 value += '"';
                 i++;
-            } else {
-                quoted = !quoted;
-            }
-        } else if (!quoted && (c === ',' || c === '\n')) {
-            columns.push(value.replace(/\r$/, ''));
+            } else if (c === '"') {
+                quoted = false;
+                closed = true;
+            } else value += c;
+        } else if (c === ',' || c === '\n') {
+            columns.push(value);
             value = '';
+            closed = false;
             if (c === '\n') {
-                parsed.push({ line: start, columns });
+                if (columns.some(column => column.trim())) parsed.push({ line: start, columns });
+                if (parsed.length > importRowLimit + 1) throw new Error('Use at most 1,000 records per CSV.');
                 columns = [];
                 start = line + 1;
             }
+        } else if (closed || c === '"') {
+            if (closed && /[ \t]/.test(c)) continue;
+            if (closed || value.trim()) throw new Error('Row ' + start + ': malformed CSV quote.');
+            quoted = true;
+            value = '';
         } else {
             value += c;
         }
@@ -27,6 +41,7 @@ export function parseRecordCsv(text, fields) {
     }
     if (quoted) throw new Error(`Row ${start}: unclosed CSV quote.`);
     if (value || columns.length) parsed.push({ line: start, columns: [...columns, value] });
+    if (parsed.length > importRowLimit + 1) throw new Error('Use at most 1,000 records per CSV.');
     const header = parsed.findIndex(row => row.columns.some(column => column.trim()));
     if (header === -1) throw new Error('The CSV has no header row.');
     const keys = parsed[header].columns.map(column => column.trim());
@@ -57,6 +72,7 @@ function fieldError(field, value, references, today) {
     if (!value) return field.required ? field.label + ' is required' : '';
     switch (field.type) {
         case 'date': return validDate(value) && !(field.key === 'birth_date' && value > today) ? '' : 'Invalid ' + field.label;
+        case 'time': return /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?$/.test(value) ? '' : 'Invalid ' + field.label;
         case 'number': return /^\d{1,12}(?:\.\d{1,2})?$/.test(value) ? '' : 'Invalid ' + field.label;
         case 'email': return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value) ? '' : 'Invalid email';
         case 'ref': return references[field.ref]?.some(record => String(record.id) === value) ? '' : 'Unknown ' + field.label;
@@ -72,7 +88,8 @@ function comparable(field, value) {
     if (value == null || value === '') return '';
     if (field.type === 'checkbox') return truth(value);
     if (field.type === 'number') return Number(value);
-    if (field.type === 'time') return String(value).replace(/:00$/, '').slice(0, 5);
+    if (field.type === 'time') return appointmentTimeValue(value);
+    if (field.type === 'date') return dateOnlyValue(value);
     return String(value).trim().toLowerCase();
 }
 
@@ -91,6 +108,9 @@ export function previewRecordImport(text, module, fields, existing, references, 
         if (seen.has(candidate)) problems.push('possible duplicate');
         if (['payments', 'income', 'expenses'].includes(module) && v.amount && Number(v.amount) <= 0) {
             problems.push('amount must be positive');
+        }
+        if (module === 'income' && v.source?.toLowerCase() === 'patient payment') {
+            problems.push('import the payment instead; its income is recorded automatically');
         }
         if (module === 'appointments' && !isClinicAppointmentTime(v.visit_date, v.visit_time)) {
             problems.push('choose a time during clinic hours');

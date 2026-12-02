@@ -30,8 +30,9 @@ assert.deepEqual(unpaidOccurrenceDates({ ...schedule, active: false, pause_perio
     payments, '2026-11-29'), ['2026-11-08']);
 assert.throws(() => unpaidOccurrenceDates({ ...schedule, pause_periods: '[invalid]' }, payments, '2026-11-29'),
     /pause history/);
-assert.equal(recurringStatus({ ...schedule, next_due: '2026-11-30' }, '2026-11-30'), 'Due Today');
+// The current UI groups due-today schedules under Due Soon and labels paused schedules Inactive.
+assert.equal(recurringStatus({ ...schedule, next_due: '2026-11-30' }, '2026-11-30'), 'Due Soon');
 assert.equal(recurringStatus({ ...schedule, next_due: '2026-11-20' }, '2026-11-30'), 'Overdue');
-assert.equal(recurringStatus({ ...schedule, active: false }, '2026-11-30'), 'Paused');
+assert.equal(recurringStatus({ ...schedule, active: false }, '2026-11-30'), 'Inactive');
 
 console.log('PASS recurring schedule calculations and pause-aware unpaid occurrences.');

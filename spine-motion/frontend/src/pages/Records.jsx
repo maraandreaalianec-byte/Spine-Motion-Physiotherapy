@@ -163,7 +163,7 @@ export default function Records({ module, user, refreshAccess }) {
     }
     // Apply keyword, status, and date-range filters.
     const rows = records.filter(r => {
-        const date = ['appointments', 'bills', 'payments'].includes(module) ? appointmentDateValue(r[dateField]) : String(r[dateField]);
+        const date = appointmentDateValue(r[dateField]);
         return matchesQuery(r) && (!status || r.status === status) && (!start || date >= start) && (!end || date <= end);
     });
     if (module === 'patients' && query) rows.sort(comparePatientNames);

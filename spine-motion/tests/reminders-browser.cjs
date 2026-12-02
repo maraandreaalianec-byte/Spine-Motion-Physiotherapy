@@ -60,7 +60,7 @@ async function verify() {
         assert.ok(await create.getByRole('button', { name: 'Save Reminder' }).isDisabled());
         await picker.fill('no visits');
         await create.getByRole('option', { name: 'Fictional No Visits', exact: false }).click();
-        await create.getByText('No eligible appointments found for this patient.').waitFor();
+        await create.locator('p').filter({ hasText: 'No eligible appointments found for this patient.' }).waitFor();
         await picker.fill('alba');
         await create.getByRole('option', { name: 'Fictional Schedule Alba', exact: false }).click();
         const preview = create.getByText('Dear Fictional Schedule Alba,', { exact: false });

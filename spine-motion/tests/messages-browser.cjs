@@ -443,7 +443,7 @@ async function verify() {
         await staff.page.getByRole('heading', { name: 'Select a patient' }).waitFor();
         await conversation(staff.page).waitFor({ state: 'detached' });
         await picker(staff.page).click();
-        await picker(staff.page).fill('san');
+        await picker(staff.page).fill(patientName);
         await staff.page.getByText('No matching patients found.', { exact: true }).waitFor();
         await owner.page.bringToFront();
         await owner.page.getByRole('button', { name: 'Refresh messages' }).click();

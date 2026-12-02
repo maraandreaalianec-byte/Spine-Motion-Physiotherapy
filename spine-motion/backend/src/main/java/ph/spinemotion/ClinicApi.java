@@ -2014,7 +2014,7 @@ public class ClinicApi {
         throw new FinanceValidation(HttpStatus.BAD_REQUEST, field, "Please select a valid " + label + ".");
     }
 
-    private Map<String, Object> recordBill(Map<String, Object> a, Map<String, Object> body) {
+    private Map<String, Object> recordBill(Map<String, Object> a, Map<String, Object> body, boolean historical) {
         access("appointments", a, false);
         Object selected = body.get("appointment_id");
         if (selected == null || selected.toString().isBlank()) {
@@ -2077,6 +2077,16 @@ public class ClinicApi {
             || (body.get("expected_service_rate") != null && rate.compareTo(dec(body.get("expected_service_rate"))) != 0)) {
             throw new FinanceValidation(HttpStatus.CONFLICT, "service_rate",
                 "The service or rate changed. Review the updated bill total before confirming.");
+        }
+        String importedTotal = Objects.toString(body.get("amount"), "").strip();
+        if (historical && !importedTotal.isEmpty()) {
+            if (!importedTotal.matches("[0-9]{1,12}(\\.[0-9]{1,2})?")) {
+                throw new FinanceValidation(HttpStatus.BAD_REQUEST, "amount", "Enter a valid historical bill total.");
+            }
+            rate = new BigDecimal(importedTotal).add(discount);
+            if (rate.precision() - rate.scale() > 12) {
+                throw new FinanceValidation(HttpStatus.BAD_REQUEST, "amount", "The historical subtotal exceeds the allowed limit.");
+            }
         }
         if (discount.compareTo(rate) > 0) {
             throw new FinanceValidation(HttpStatus.BAD_REQUEST, "discount", "Discount cannot exceed the service subtotal.");
@@ -2190,7 +2200,7 @@ public class ClinicApi {
         }
     }
 
-    private Map<String, Object> recordPayment(Map<String, Object> a, Map<String, Object> body) {
+    private Map<String, Object> recordPayment(Map<String, Object> a, Map<String, Object> body, boolean historical) {
         access("bills", a, false);
         String billRef = Objects.toString(body.get("bill_id"), "");
         if (billRef.isBlank()) throw paymentError("bill_id", "Please select a bill first.");
@@ -2228,6 +2238,20 @@ public class ClinicApi {
             if (previous.isPresent()) return paymentResult(previous.get(), billId, true);
         }
         validatePaymentReference(method, rawReference, reference);
+        if (historical && counted("""
+            SELECT count(*) FROM payments WHERE bill_id=? AND amount=? AND payment_date=?
+              AND lower(method)=lower(?) AND lower(COALESCE(btrim(reference_no),''))=lower(?)
+            """, billId, amount, date, method, reference) > 0) {
+            throw importConflict();
+        }
+        if (historical && counted("""
+            SELECT count(*) FROM income
+            WHERE payment_id IS NULL AND lower(btrim(source))='patient payment'
+              AND lower(btrim(description))=lower(?) AND amount=? AND transaction_date=?
+            """, "Payment for bill " + billId, amount, date) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "A historical income entry already refers to this bill and payment. Review the source before importing.");
+        }
         var latest = row(select("bills") + " WHERE b.id=?", billId);
         if (latest.get("balance") == null || dec(latest.get("amount")).signum() <= 0) {
             throw paymentError("bill_id", "This bill has no payable balance. Select another bill.");
@@ -2286,6 +2310,85 @@ public class ClinicApi {
         return Map.of("id", paymentId, "bill", financeDates(row(select("bills") + " WHERE b.id=?", billId)), "replayed", replayed);
     }
 
+    private static final Set<String> IMPORT_TYPES = Set.of(
+        "patients", "services", "appointments", "expenses", "income", "categories", "notes", "bills", "payments");
+
+    @PostMapping("/imports/{type}")
+    @Transactional
+    public Map<String, Object> importRecord(@PathVariable String type, @RequestBody Map<String, Object> input,
+                                            HttpServletRequest request) {
+        var user = actor(request);
+        if (!owner(user)) throw denied();
+        if (!IMPORT_TYPES.contains(type)) throw bad("This record type cannot be imported.");
+        if (input.values().stream().mapToLong(value -> Objects.toString(value, "").length()).sum() > 250_000) {
+            throw bad("This CSV row is too large.");
+        }
+        var byField = new TreeMap<String, String>();
+        var values = new LinkedHashMap<>(input);
+        var allowed = fields(type).stream().map(field -> field.get("key").toString()).toList();
+        if (!allowed.containsAll(values.keySet())) throw bad("Use the listed CSV column headers.");
+        values.replaceAll((key, value) -> value instanceof String text ? (text.isBlank() ? null : text.strip()) : value);
+        var normalized = clean(type, values, true);
+        normalized.forEach((key, value) -> {
+            if (value != null) byField.put(key, value instanceof BigDecimal number ? number.stripTrailingZeros().toPlainString()
+                : value.toString().replace("\r\n", "\n").toLowerCase(Locale.ROOT));
+        });
+        String fingerprint;
+        try {
+            fingerprint = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(byField)));
+        } catch (NoSuchAlgorithmException | JacksonException error) {
+            throw new IllegalStateException(error);
+        }
+        db.queryForList("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))", "spine_motion.import." + type, fingerprint);
+        if (counted("""
+            SELECT count(*) FROM audit_log WHERE action='IMPORT' AND record_type=? AND new_value->>'fingerprint'=?
+            """, type, fingerprint) > 0) throw importConflict();
+        if ("income".equals(type) && "Patient payment".equalsIgnoreCase(normalized.get("source").toString())) {
+            throw bad("Import patient payments through Payment History. Their income entries are recorded automatically.");
+        }
+        if ("patients".equals(type)) {
+            var consentDate = (LocalDate) normalized.get("consent_date");
+            if (consentDate.isBefore((LocalDate) normalized.get("birth_date")) || consentDate.isAfter(LocalDate.now(CLINIC_TIME_ZONE))) {
+                throw bad("Use a consent date between the patient's birth date and today.");
+            }
+        }
+        if (Set.of("income", "expenses", "notes").contains(type) && matchingImportedRecord(type, allowed, normalized)) {
+            throw importConflict();
+        }
+        if ("appointments".equals(type) && counted("""
+            SELECT count(*) FROM appointments WHERE patient_id=? AND service_id=? AND visit_date=? AND visit_time=?
+              AND status=? AND visit_type=?
+            """, normalized.get("patient_id"), normalized.get("service_id"), normalized.get("visit_date"),
+            normalized.get("visit_time"), normalized.get("status"), normalized.get("visit_type")) > 0) throw importConflict();
+        var result = createRecord(type, values, user, true);
+        long recordId = id(result.get("id"));
+        log(user, "IMPORT", type, recordId, null, Map.of("fingerprint", fingerprint, "actor_id", user.get("id")));
+        return Map.of("id", recordId);
+    }
+
+    private boolean matchingImportedRecord(String type, List<String> fields, Map<String, Object> values) {
+        // The table and fields come from the fixed module definitions. Compare the whole record.
+        var comparisons = new ArrayList<String>();
+        var arguments = new ArrayList<Object>();
+        for (String field : fields) {
+            Object value = values.get(field);
+            String column = '"' + field + '"';
+            if (value instanceof String text) {
+                comparisons.add("lower(btrim(" + column + "))=lower(?)");
+                arguments.add(text);
+            } else {
+                comparisons.add(column + " IS NOT DISTINCT FROM ?");
+                arguments.add(value);
+            }
+        }
+        return counted("SELECT count(*) FROM " + type + " WHERE " + String.join(" AND ", comparisons), arguments.toArray()) > 0;
+    }
+
+    private ResponseStatusException importConflict() {
+        return new ResponseStatusException(HttpStatus.CONFLICT,
+            "A matching record already exists. Review the source and existing record before entering a distinct transaction.");
+    }
+
     @PostMapping("/records/{t}")
     @Transactional
     public Map<String, Object> create(@PathVariable
@@ -2293,13 +2396,17 @@ public class ClinicApi {
     Map<String, Object> b, HttpServletRequest r) {
         var a = actor(r);
         access(t, a, true);
-        if (t.equals("payments")) return recordPayment(a, b);
-        if (t.equals("bills")) return recordBill(a, b);
+        return createRecord(t, b, a, false);
+    }
+
+    private Map<String, Object> createRecord(String t, Map<String, Object> b, Map<String, Object> a, boolean historical) {
+        if (t.equals("payments")) return recordPayment(a, b, historical);
+        if (t.equals("bills")) return recordBill(a, b, historical);
         if (t.equals("expenses")) return recordExpense(a, b, null);
         if (t.equals("notes")) {
             if (b.get("program_id") != null) access("programs", a, false);
-            long noteId = treatmentNotes.save(null, b, a, false);
-            log(a, "Finalized".equals(b.get("status")) ? "FINALIZE" : "CREATE", t, noteId, null, null);
+            long noteId = treatmentNotes.save(null, b, a, historical);
+            if (!historical) log(a, "Finalized".equals(b.get("status")) ? "FINALIZE" : "CREATE", t, noteId, null, null);
             return Map.of("id", noteId);
         }
         b = new LinkedHashMap<>(b);
@@ -2357,6 +2464,7 @@ public class ClinicApi {
             if (!truth(v.get("consent"))) throw bad("Privacy consent is required");
             lockPatientRegistration(v);
             long patientId = insert(t, v);
+            if (historical) return Map.of("id", patientId);
             var credentials = provisionPatientAccount(patientId, v.get("name").toString(), a);
             log(a, "CREATE", t, patientId, null, safe(v));
             return Map.of("id", patientId, "credentials", credentials);

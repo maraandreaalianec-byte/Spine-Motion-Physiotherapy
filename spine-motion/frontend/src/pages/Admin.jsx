@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Heading, useData } from '../components/Common';
 import { api, today } from '../services/api';
 import modules from '../services/modules.json';
-import { previewRecordImport } from '../services/recordImport';
+import { importFileLimit, previewRecordImport } from '../services/recordImport';
 import { formatDateTime, formatDateTimeField, formatTimestampDate } from '../services/dateTimeFormatting';
 
 function formatAuditSnapshot(value) {
@@ -49,17 +49,23 @@ export function Audit() {
 export function Imports() {
     const [type, setType] = useState('patients'), [rows, setRows] = useState([]), [errors, setErrors] = useState([]), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false);
     const selection = useRef(0);
+    const importing = useRef(false);
+    const [fileRevision, setFileRevision] = useState(0);
     async function read(file) {
         const current = ++selection.current;
         setMsg('');
         setRows([]);
         setErrors([]);
         try {
+            if (file.size > importFileLimit) throw new Error('Choose a CSV file no larger than 2 MB.');
             const fields = modules[type].fields;
             const referenceModules = [...new Set(fields.filter(field => field.type === 'ref').map(field => field.ref))];
-            const [csv, existing, ...references] = await Promise.all([
-                file.text(), api('/records/' + type), ...referenceModules.map(name => api('/records/' + name)),
+            const [bytes, existing, ...references] = await Promise.all([
+                file.arrayBuffer(), api('/records/' + type), ...referenceModules.map(name => api('/records/' + name)),
             ]);
+            let csv;
+            try { csv = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+            catch { throw new Error('Save the spreadsheet as a UTF-8 CSV and try again.'); }
             const preview = previewRecordImport(csv, type, fields, existing,
                 Object.fromEntries(referenceModules.map((name, i) => [name, references[i]])), today());
             if (current !== selection.current) return;
@@ -71,13 +77,16 @@ export function Imports() {
         }
     }
     async function commit() {
-        if (!confirm(`Import ${rows.length} validated candidates? Rows may still fail server validation.`))
+        if (importing.current || !rows.length ||
+            !confirm(`Import ${rows.length} validated candidates? Rows may still fail server validation.`))
             return;
+        importing.current = true;
         setBusy(true);
+        setMsg('');
         let count = 0, failed = [];
         for (const row of rows) {
             try {
-                await api(type === 'notes' ? '/records/notes/import' : '/records/' + type, { method: 'POST', body: JSON.stringify(row.values) });
+                await api('/imports/' + type, { method: 'POST', body: JSON.stringify(row.values) });
                 count++;
             }
             catch (e) {
@@ -87,6 +96,8 @@ export function Imports() {
         setMsg(`${count} records saved; ${failed.length} rejected by server.`);
         setErrors(e => [...e, ...failed]);
         setRows([]);
+        setFileRevision(revision => revision + 1);
+        importing.current = false;
         setBusy(false);
     }
     return <>
@@ -104,7 +115,7 @@ export function Imports() {
     ].map(t => <option key={t} value={t}>{modules[t].title}</option>)}
             </select></label>
             <p className="muted">CSV column headers: {modules[type].fields.map(f => f.key).join(', ')}. Reference fields use database IDs; dates use YYYY-MM-DD. Original dates are retained.</p>
-            <input key={type} type="file" accept=".csv" disabled={busy} onChange={e => e.target.files[0] && read(e.target.files[0])}/>
+            <input key={type + fileRevision} type="file" accept=".csv" disabled={busy} onChange={e => e.target.files[0] && read(e.target.files[0])}/>
             <div className="notice">{rows.length} candidates ready for server validation · {errors.length} warnings</div>
             {errors.map((e, i) => <div className="error" key={i}>{e}</div>)}
             {rows.length > 0 && <div className="tablewrap">
