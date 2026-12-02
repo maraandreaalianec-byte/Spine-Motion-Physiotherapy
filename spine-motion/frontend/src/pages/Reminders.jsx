@@ -12,7 +12,7 @@ const statuses = ['Scheduled', 'Processing', 'Available', 'Read', 'Cancelled', '
 const statusLabel = status => status === 'Available' ? 'Available in Patient Dashboard' : status;
 const variables = [
     ['patient_name', 'Patient name'], ['service_name', 'Service'], ['appointment_date', 'Date'],
-    ['appointment_time', 'Time'], ['appointment_type', 'Appointment type'], ['clinic_name', 'Clinic name'],
+    ['appointment_time', 'Time'], ['appointment_type', 'Appointment type'], ['appointment_status', 'Appointment status'], ['clinic_name', 'Clinic name'],
     ['meeting_link', 'Meeting link'], ['clinic_contact', 'Clinic contact'],
 ];
 const dash = '—';
@@ -21,7 +21,7 @@ const manilaDateTime = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Manila', dateStyle: 'long', timeStyle: 'short',
 });
 const appointmentLabel = ({ values }) =>
-    `${values.service_name} — ${values.appointment_date} · ${values.appointment_time} · ${values.appointment_type}`;
+    `${values.service_name} — ${values.appointment_date} — ${values.appointment_time} — ${values.appointment_status}`;
 
 function Composer({ text, onChange, values, contact, readOnly, general }) {
     const input = useRef(null);
@@ -155,15 +155,15 @@ function RuleDialog({ row, readOnly, defaults, close, saved }) {
                 <label className="field">Select Appointment *
                     <select value={selected ? String(selected.id) : ''} disabled={!patient || !choices.length || lookup.loading}
                         onChange={event => { setAppointment(event.target.value); setError(''); }} required>
-                        <option value="">{patient ? 'Select an appointment' : 'Select a patient first.'}</option>
+                        <option value="">{patient ? (lookup.loading ? 'Loading appointments...' : lookup.error ? 'Unable to retrieve appointments. Please try again.' : choices.length ? 'Select appointment.' : 'No eligible appointments found for this patient.') : 'Select a patient first.'}</option>
                         {choices.map(item => <option value={String(item.id)} key={item.id}>{appointmentLabel(item)}</option>)}
                     </select>
                 </label>
-                {patient && lookup.loading && <p className="muted" role="status">Loading upcoming appointments…</p>}
+                {patient && lookup.loading && <p className="muted" role="status">Loading appointments...</p>}
                 {patient && !lookup.loading && lookup.error && <p className="error" role="alert">{lookup.error}
                     {!readOnly && <button type="button" className="btn outline" onClick={lookup.refresh}>Retry appointments</button>}</p>}
                 {related && (related.patient.has_recipient ? !choices.length &&
-                    <p className="muted">This patient has no upcoming appointments eligible for reminders.</p> :
+                    <p className="muted">No eligible appointments found for this patient.</p> :
                     <p className="muted">This patient cannot receive In-App Notifications without an active linked Patient account.</p>)}
                 {selected && <p className="reminder-appointment-summary"><strong>{selected.values.patient_name}</strong><br/>
                     {appointmentLabel(selected)}</p>}

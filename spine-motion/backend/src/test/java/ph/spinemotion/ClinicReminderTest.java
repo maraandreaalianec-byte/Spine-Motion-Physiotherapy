@@ -54,6 +54,22 @@ class ClinicReminderTest {
         assertTrue(rendered.contains("Service: Physical Therapy"));
         assertTrue(rendered.contains("Date: December 5, 2026"));
         assertTrue(rendered.contains("Time: 10:00 AM"));
+        assertTrue(rendered.contains("Status: Scheduled"));
+    }
+
+    @Test
+    void pendingAppointmentValuesClearlyAwaitConfirmation() {
+        var values = ReminderTemplates.appointmentValues(Map.of(
+            "name", "Pending Patient",
+            "service_name", "Scoliosis Therapy",
+            "formatted_date", "December 5, 2026",
+            "formatted_time", "10:00 AM",
+            "visit_type", "In clinic",
+            "status", "Pending",
+            "meeting_link", ""), "");
+        assertEquals("Pending — awaiting confirmation", values.get("appointment_status"));
+        assertTrue(ReminderTemplates.render(ReminderTemplates.IN_APP, values)
+            .contains("Status: Pending — awaiting confirmation"));
     }
 
     @Test

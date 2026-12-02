@@ -70,7 +70,7 @@ class AppointmentReminders {
             FROM appointments a,reminders r,patients p
             WHERE d.channel='In-App' AND d.status IN ('Scheduled','Available','Read')
               AND a.id=d.appointment_id AND r.id=d.reminder_id AND p.id=a.patient_id
-              AND (a.status<>'Scheduled' OR p.archived_at IS NOT NULL OR d.patient_id<>a.patient_id
+              AND (a.status NOT IN ('Pending','Scheduled') OR p.archived_at IS NOT NULL OR d.patient_id<>a.patient_id
                 OR NOT EXISTS (SELECT 1 FROM users u WHERE u.patient_id=a.patient_id AND u.role='PATIENT' AND u.active)
                 OR d.scheduled_for<>((a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila')
                 OR (d.status='Scheduled' AND (NOT r.active OR d.due_at<>d.scheduled_for-r.minutes_before*INTERVAL '1 minute'
@@ -95,7 +95,7 @@ class AppointmentReminders {
             ), targets AS (
                 SELECT a.id AS appointment_id,r.id AS reminder_id,r.minutes_before
                 FROM appointments a CROSS JOIN general_rules r
-                WHERE a.status='Scheduled' AND a.visit_date>=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+                WHERE a.status IN ('Pending','Scheduled') AND a.visit_date>=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
                   AND NOT EXISTS (
                     SELECT 1 FROM reminders custom WHERE custom.appointment_specific AND custom.active AND custom.channel='In-App'
                       AND custom.target_appointment_id=a.id AND custom.target_patient_id=a.patient_id
@@ -111,7 +111,7 @@ class AppointmentReminders {
             FROM targets r JOIN appointments a ON a.id=r.appointment_id JOIN patients p ON p.id=a.patient_id
             CROSS JOIN LATERAL (SELECT (a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila' AS starts_at) visit
             CROSS JOIN LATERAL (SELECT visit.starts_at-r.minutes_before*INTERVAL '1 minute' AS at) due
-            WHERE a.status='Scheduled' AND a.visit_date>=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+            WHERE a.status IN ('Pending','Scheduled') AND a.visit_date>=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
               AND p.archived_at IS NULL AND visit.starts_at>CURRENT_TIMESTAMP AND due.at>=CURRENT_TIMESTAMP-INTERVAL '2 hours'
               AND r.minutes_before BETWEEN 1 AND 10080 AND r.minutes_before=trunc(r.minutes_before)
               AND EXISTS (SELECT 1 FROM users u WHERE u.patient_id=a.patient_id AND u.role='PATIENT' AND u.active)
@@ -131,10 +131,10 @@ class AppointmentReminders {
     private void dispatch(Object deliveryId) {
         var rows = db.queryForList("""
             SELECT d.id,r.template,p.name,
-                a.visit_type,a.meeting_link,COALESCE(a.service_name_snapshot,s.name) AS service_name,
+                a.status,a.visit_type,a.meeting_link,COALESCE(a.service_name_snapshot,s.name) AS service_name,
                 to_char(a.visit_date, 'FMMonth FMDD, YYYY') AS formatted_date,
                 to_char(a.visit_date+a.visit_time, 'FMHH12:MI AM') AS formatted_time,
-                (a.status='Scheduled' AND p.archived_at IS NULL AND r.active AND r.channel='In-App'
+                (a.status IN ('Pending','Scheduled') AND p.archived_at IS NULL AND r.active AND r.channel='In-App'
                   AND EXISTS (SELECT 1 FROM users u
                               WHERE u.patient_id=a.patient_id AND u.role='PATIENT' AND u.active FOR SHARE)
                   AND a.patient_id=d.patient_id AND d.scheduled_for>CURRENT_TIMESTAMP

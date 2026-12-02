@@ -29,6 +29,7 @@ final class ReminderTemplates {
         Date: {{appointment_date}}
         Time: {{appointment_time}}
         Appointment Type: {{appointment_type}}
+        Status: {{appointment_status}}
 
         Please arrive on time. If you need to reschedule, kindly contact the clinic.
 
@@ -36,11 +37,11 @@ final class ReminderTemplates {
         {{clinic_name}}
         """.strip();
     private static final Set<String> KEYS = Set.of("patient_name", "service_name", "appointment_date",
-        "appointment_time", "appointment_type", "clinic_name", "clinic_contact", "meeting_link");
+        "appointment_time", "appointment_type", "appointment_status", "clinic_name", "clinic_contact", "meeting_link");
     private static final Pattern TOKEN = Pattern.compile("(?<!\\{)(?:\\{\\{\\s*([a-z_]+)\\s*}}|\\{(date|time)})(?!})");
     static final Map<String, String> SAMPLE = Map.of(
         "patient_name", "Juan Dela Cruz", "service_name", "Physical Therapy", "appointment_date", "December 5, 2026",
-        "appointment_time", "10:00 AM", "appointment_type", "In clinic", "clinic_name", CLINIC,
+        "appointment_time", "10:00 AM", "appointment_type", "In clinic", "appointment_status", "Scheduled", "clinic_name", CLINIC,
         "meeting_link", "", "clinic_contact", "");
 
     private ReminderTemplates() {}
@@ -91,11 +92,16 @@ final class ReminderTemplates {
     static Map<String, String> appointmentValues(Map<String, Object> row, String contact) {
         String name = text(row, "name").strip();
         String type = text(row, "visit_type");
+        String status = text(row, "status");
+        String appointmentStatus = "Pending".equals(status)
+            ? "Pending — awaiting confirmation"
+            : status;
         return Map.of(
             "patient_name", name.isEmpty() ? "Patient" : name,
             "service_name", text(row, "service_name"),
             "appointment_date", text(row, "formatted_date"), "appointment_time", text(row, "formatted_time"),
-            "appointment_type", type, "meeting_link", meetingLink(type, text(row, "meeting_link")),
+            "appointment_type", type, "appointment_status", appointmentStatus,
+            "meeting_link", meetingLink(type, text(row, "meeting_link")),
             "clinic_name", CLINIC, "clinic_contact", contact);
     }
 

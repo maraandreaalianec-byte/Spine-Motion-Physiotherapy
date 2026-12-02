@@ -25,14 +25,14 @@ class ReminderApi {
         JOIN patients p ON p.id=d.patient_id
         JOIN services s ON s.id=a.service_id
         WHERE d.patient_id=? AND d.channel='In-App' AND d.status IN ('Available','Read')
-          AND p.archived_at IS NULL AND a.status='Scheduled' AND d.scheduled_for>CURRENT_TIMESTAMP
+          AND p.archived_at IS NULL AND a.status IN ('Pending','Scheduled') AND d.scheduled_for>CURRENT_TIMESTAMP
           AND d.scheduled_for=(a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila'
         """;
     static final String ACTIVE_RECIPIENT = """
         EXISTS (SELECT 1 FROM users u WHERE u.patient_id=p.id AND u.role='PATIENT' AND u.active)
         """;
     static final String ELIGIBLE_APPOINTMENT = """
-        a.status='Scheduled' AND (a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila' > CURRENT_TIMESTAMP
+        a.status IN ('Pending','Scheduled') AND (a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila' > CURRENT_TIMESTAMP
         """;
     private final ClinicApi clinic;
     private final JdbcTemplate db;
@@ -90,7 +90,7 @@ class ReminderApi {
         if (patients.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Active patient record not found.");
         var selected = patients.get(0);
         var rows = Boolean.TRUE.equals(selected.get("has_recipient")) && (rule == null || appointment != null) ? db.queryForList("""
-            SELECT a.id,a.visit_type,a.meeting_link,COALESCE(a.service_name_snapshot,s.name) AS service_name,
+            SELECT a.id,a.status,a.visit_type,a.meeting_link,COALESCE(a.service_name_snapshot,s.name) AS service_name,
                 to_char(a.visit_date,'FMMonth FMDD, YYYY') AS formatted_date,
                 to_char(a.visit_date+a.visit_time,'FMHH12:MI AM') AS formatted_time,
                 (EXTRACT(EPOCH FROM ((a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila'))*1000)::bigint AS starts_at_ms
@@ -135,7 +135,7 @@ class ReminderApi {
         var actor = patient(request);
         var rows = db.queryForList("""
             SELECT d.id,d.appointment_id,d.available_at,d.read_at,d.notification_body,d.notification_template,
-                p.name,a.visit_type,a.meeting_link,COALESCE(a.service_name_snapshot,s.name) AS service_name,
+                p.name,a.status,a.visit_type,a.meeting_link,COALESCE(a.service_name_snapshot,s.name) AS service_name,
                 to_char(a.visit_date,'FMMonth FMDD, YYYY') AS formatted_date,
                 to_char(a.visit_date+a.visit_time,'FMHH12:MI AM') AS formatted_time,
                 COUNT(*) FILTER (WHERE d.read_at IS NULL) OVER () AS unread_count
