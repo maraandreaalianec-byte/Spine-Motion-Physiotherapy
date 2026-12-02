@@ -1,0 +1,11 @@
+target/
+.git/
+.gitignore
+.idea/
+.vscode/
+.env
+.env.*
+*.log
+*.iml
+*.pem
+*.key
