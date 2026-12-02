@@ -6,6 +6,7 @@ import Layout from './components/Layout';
 import Messages from './pages/Messages';
 import Dashboard from './pages/Dashboard';
 import Records from './pages/Records';
+import Reminders from './pages/Reminders';
 import Expenses from './pages/Expenses';
 import ExpenseCategories from './pages/ExpenseCategories';
 import RecurringExpenses from './pages/RecurringExpenses';
@@ -120,6 +121,7 @@ export default function App() {
                     ? <TreatmentNotes user={user} refreshAccess={refreshAccount}/>
                     : m === 'expenses' ? <Expenses user={user}/>
                     : m === 'recurring' ? <RecurringExpenses user={user}/>
+                    : m === 'reminders' ? <Reminders user={user}/>
                     : m === 'patients' && patient
                         ? <>
                             <AccountProfile user={user} onProfileUpdated={refreshAccount}/>

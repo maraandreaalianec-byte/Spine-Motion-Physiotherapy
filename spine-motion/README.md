@@ -54,9 +54,35 @@ $databaseCheckClasspath = (Get-Content target/database-check-classpath.txt -Raw)
 java -cp "target/test-classes;$databaseCheckClasspath" DatabaseCheck
 ```
 
-For automatic email reminders, set `SPRING_MAIL_HOST`, `SPRING_MAIL_PORT` and `CLINIC_REMINDER_FROM` in the Java process environment. For an authenticated SMTP relay, also set `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD` and `SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH=true`. The relay must support STARTTLS. Create an Email setting with a positive lead time on the Reminder settings page. Templates can use `{date}` and `{time}` for Manila clinic time. The same page shows delivery status and lets the owner retry failures while the appointment is still upcoming.
+### Automatic appointment reminders
 
-If the server is not reachable, review Terminal 1 for the first underlying `Caused by:`. If port 8080 is occupied, identify the process with `Get-NetTCPConnection -LocalPort 8080 -State Listen`; stop only an old backend you recognize. A failure before the health endpoint is available is a startup problem, not proof of a Supabase failure.
+**In-App Notification** is the only appointment reminder channel. Create or activate a rule under **Administration → Reminder Settings**. Keep the Spring Boot backend running. It schedules eligible appointments in Asia/Manila, publishes due notifications to the linked active patient account, and permits catch-up for up to two hours while the appointment is still upcoming. The patient dashboard bell shows upcoming reminders, links to the appointment, and persists read status. Delivery History retains the result when a scheduled visit changes or is cancelled. Templates keep the existing appointment variables, the optional meeting link, and legacy {date} and {time} placeholders. CLINIC_REMINDER_CONTACT is optional and contains a public clinic contact for templates.
+
+Stop the previous clinic backend before deploying the in-app-only version. The existing launcher applies appointment-reminders.sql on startup. This startup migration only changes the in-app schema and guards new writes. It preserves legacy rows for the separate retirement below. Remove or revoke unused reminder credentials in the deployment secret store. The former variables are SPRING_MAIL_HOST, SPRING_MAIL_PORT, SPRING_MAIL_USERNAME, SPRING_MAIL_PASSWORD, SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH, CLINIC_REMINDER_FROM, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_SMS_SENDER. Retain any credentials used independently elsewhere.
+
+New reminders default to a selected patient and appointment. Use the clinic-wide option to create a reusable rule. The startup migration adds nullable target and creator references and keeps existing rules clinic-wide. A selected-appointment rule takes precedence when both scopes schedule the same delivery time. If the notification was already posted, the scheduler keeps that delivery. Due reminders follow the existing two-hour catch-up window.
+
+#### One-time Supabase retirement of legacy external reminders
+
+1. Stop older reminder workers and run [the read-only inventory](backend/tools/reminder-retirement-inventory.sql) against the confirmed application schema with approved database access. Record the counts and review foreign keys, custom triggers, and dependencies. Check for any in-app rules that share an external pair.
+2. Save an approved recoverable backup for this project. Use a verified Supabase restore point or an encrypted pg_dump of the spine_motion schema outside the Git worktree. Verify restore availability and restore the backup into an isolated PostgreSQL instance before the live change. Account and contact information in a backup must stay in approved storage.
+3. After the updated backend has run its startup migration, pause the clinic backend for the cleanup. Obtain explicit approval for the reviewed inventory and backup. In one psql session set ON_ERROR_STOP, the approval flag, and all four reviewed counts, then run the [manual retirement migration](backend/tools/retire-external-reminders.sql). This script is outside the startup initializer. An inventory mismatch, unexpected dependency, or malformed channel relationship rolls back the transaction.
+4. Re-run the inventory. Confirm that the obsolete tables are absent and that in-app rules, history, and read timestamps match the pre-cleanup inventory. Keep spine_motion_reminder_archive outside the exposed Data API schemas. Restart the updated backend and confirm /api/health is ready before reopening the app.
+
+| Session setting | Value |
+| --- | --- |
+| spine_motion.reminder_retirement_approved | yes, only after confirmation and backup |
+| spine_motion.retire_rules_count | Reviewed external rule count |
+| spine_motion.retire_deliveries_count | Reviewed external delivery count |
+| spine_motion.retire_tests_count | Reviewed test-delivery row count |
+| spine_motion.retire_preferences_count | Reviewed external consent row count |
+
+For example, set each reviewed value with SET spine_motion.retire_rules_count = '0'; in the same session before using the psql file command. The migration retains original external records in a restricted schema, removes only their active rows and provider-only structures, and leaves the audit log intact.
+
+If the cleanup fails before commit, issue ROLLBACK and correct the blocker. For a rollback after commit, stop writes and restore the verified backup into an isolated database. Reconcile the reminder records, audit references and read timestamps there. Have the database owner restore the reviewed reminder structures and rows from that copy and archive before switching versions. Reconcile any subsequent in-app writes before a live restore.
+
+**Requirements scope change**. In the official requirements workbook, Functional Requirements cell C11, Objective 3, Module 3, Transaction 1 requires SMS or email delivery before an appointment. In-app delivery implements the automatic appointment reminder behavior and retains rule configuration and current notification history. The external delivery requirement and its retry workflow require an approved workbook revision. The workbook is unchanged.
+
 
 ## 4. Start React (Terminal 2)
 

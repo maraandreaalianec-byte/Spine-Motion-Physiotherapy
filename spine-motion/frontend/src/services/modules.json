@@ -651,7 +651,7 @@
                 "key": "channel",
                 "label": "Channel",
                 "type": "select",
-                "ref": "SMS,Email",
+                "ref": "In-App",
                 "required": true
             },
             {
@@ -659,6 +659,11 @@
                 "label": "Message template",
                 "type": "textarea",
                 "required": true
+            },
+            {
+                "key": "active",
+                "label": "Active",
+                "type": "checkbox"
             }
         ],
         "patient": false

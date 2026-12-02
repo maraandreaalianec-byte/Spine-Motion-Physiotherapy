@@ -1,0 +1,95 @@
+.patient-dashboard-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.btn.patient-reminder-bell {
+    min-width: 42px;
+    min-height: 42px;
+    padding: 6px 9px;
+    color: #2F5135;
+    border-color: #C8DABF;
+}
+
+.patient-reminder-bell svg {
+    width: 18px;
+    height: 18px;
+}
+
+.patient-reminder-count {
+    min-width: 20px;
+    padding: 2px 5px;
+    border-radius: 999px;
+    background: #C8DABF;
+    color: #122017;
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.modal.patient-reminder-dialog {
+    width: min(600px, 100%);
+}
+
+.patient-reminder-list {
+    display: grid;
+    gap: 12px;
+}
+
+.patient-reminder-card {
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid #C8DABF;
+    border-radius: 10px;
+    color: #122017;
+    background: #F2F6EC;
+}
+
+.patient-reminder-card header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #C8DABF;
+}
+
+.patient-reminder-card h3 {
+    font-size: 15px;
+}
+
+.patient-reminder-message {
+    margin-block: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.patient-reminder-card dl {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-block: 12px;
+}
+
+.patient-reminder-card dt {
+    color: #2F5135;
+    font-size: 12px;
+}
+
+.patient-reminder-card dd {
+    margin: 2px 0 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.btn.patient-reminder-view {
+    width: 100%;
+    margin: 4px 0 8px;
+    background: #2F5135;
+}
+
+.btn.patient-reminder-view:hover:not(:disabled) {
+    background: #122017;
+}

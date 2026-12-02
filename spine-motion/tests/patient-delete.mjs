@@ -46,7 +46,7 @@ const ui = {
     },
     refresh: () => { refreshCount += 1; },
 };
-const handlers = recordsSource.slice(recordsSource.indexOf('async function del('), recordsSource.indexOf('async function retryReminder('));
+const handlers = recordsSource.slice(recordsSource.indexOf('async function del('), recordsSource.indexOf('async function cancelPatientAppointment('));
 const { del, closeDeletion, executeDeletion } = runInNewContext(handlers + '\n({ del, closeDeletion, executeDeletion })', ui);
 const row = { id: 42 };
 await del(row);

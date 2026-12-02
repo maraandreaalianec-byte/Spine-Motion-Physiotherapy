@@ -8,6 +8,7 @@ import org.springframework.core.io.ClassPathResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.*;
@@ -108,7 +109,7 @@ public class ClinicApi {
     }
 
     // Resolve the authenticated user from the server-side session.
-    private Map<String, Object> actor(HttpServletRequest req) {
+    Map<String, Object> actor(HttpServletRequest req) {
         var s = req.getSession(false);
         if (s == null || s.getAttribute("uid") == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Please sign in");
         var rows = db.queryForList("SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password", s.getAttribute("uid"));
@@ -136,7 +137,7 @@ public class ClinicApi {
         return role(a).equals("PATIENT");
     }
 
-    private void log(Map<String, Object> a, String action, String table, Long rid, Object old, Object next) {
+    void log(Map<String, Object> a, String action, String table, Long rid, Object old, Object next) {
         try {
             db.update("INSERT INTO audit_log(actor,action,record_type,record_id,old_value,new_value) VALUES(?,?,?,?,CAST(? AS jsonb),CAST(? AS jsonb))", a.get("username"), action, table, rid, old == null ? null : json.writeValueAsString(old), next == null ? null : json.writeValueAsString(next));
         } catch (JacksonException e) {
@@ -622,7 +623,7 @@ public class ClinicApi {
     }
 
     // Enforce module permissions before reading or changing records.
-    private void access(String t, Map<String, Object> a, boolean write) {
+    void access(String t, Map<String, Object> a, boolean write) {
         fields(t);
         if (owner(a)) return;
         if (patient(a)) {
@@ -639,6 +640,10 @@ public class ClinicApi {
     @NonNull
     private String select(String t) {
         return switch (t) {
+        case "reminders" -> """
+            SELECT id,minutes_before,channel,template,active,created_at,updated_at
+            FROM reminders WHERE channel='In-App'
+            """;
         case "users" -> """
             SELECT u.id,u.username,u.name,u.role,u.patient_id,u.active,u.clinical_notes_access,u.created_at,
                    picture.updated_at AS profile_picture_updated_at
@@ -1110,6 +1115,16 @@ public class ClinicApi {
         var a = actor(request);
         if (!patient(a)) throw denied();
         return list("appointments", a);
+    }
+
+    @GetMapping("/appointments/{appointmentId}")
+    Map<String, Object> patientAppointment(@PathVariable long appointmentId, HttpServletRequest request) {
+        var a = actor(request);
+        if (!patient(a) || a.get("patient_id") == null) throw denied();
+        return row(select("appointments") + """
+            WHERE a.id=? AND a.patient_id=?
+              AND EXISTS (SELECT 1 FROM patients p WHERE p.id=a.patient_id AND p.archived_at IS NULL)
+            """, appointmentId, a.get("patient_id"));
     }
 
     @GetMapping("/messages/sync")
@@ -1906,30 +1921,52 @@ public class ClinicApi {
         return Map.of("id", expenseId);
     }
 
-    @GetMapping("/reminders/deliveries")
-    public List<Map<String, Object>> reminderDeliveries(HttpServletRequest request) {
-        if (!owner(actor(request))) throw denied();
-        return db.queryForList("""
-            SELECT id, appointment_id, scheduled_for, status, detail, attempted_at
-            FROM appointment_reminder_deliveries ORDER BY scheduled_for DESC, id DESC LIMIT 250
-            """);
+    private void validateReminder(Map<String, Object> values, Map<String, Object> candidate, Long id) {
+        if (!(candidate.get("active") instanceof Boolean)) throw bad("Choose an active or inactive reminder status.");
+        if (id != null && values.size() == 1 && Boolean.FALSE.equals(values.get("active"))) return;
+        int minutes = ReminderTemplates.minutes(candidate.get("minutes_before"));
+        ReminderTemplates.channel(candidate.get("channel"));
+        String template = ReminderTemplates.body(candidate.get("template"));
+        ReminderTemplates.renderNotification(template, ReminderTemplates.SAMPLE);
+        if (Boolean.TRUE.equals(candidate.get("appointment_specific"))) {
+            var target = db.queryForList("""
+                SELECT ((a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila') - (? * INTERVAL '1 minute')
+                    >= CURRENT_TIMESTAMP - INTERVAL '2 hours' AS within_window
+                FROM appointments a JOIN patients p ON p.id=a.patient_id
+                WHERE a.id=? AND p.id=? AND p.archived_at IS NULL AND
+                """ + ReminderApi.ACTIVE_RECIPIENT + " AND " + ReminderApi.ELIGIBLE_APPOINTMENT + " FOR SHARE OF a,p",
+                minutes, candidate.get("target_appointment_id"), candidate.get("target_patient_id"));
+            if (target.isEmpty()) throw bad("Select an eligible upcoming appointment for this patient with an active Patient account.");
+            if (!Boolean.TRUE.equals(target.get(0).get("within_window"))) {
+                throw bad("This reminder time is outside the two-hour catch-up window. Choose a shorter interval.");
+            }
+        } else if (Boolean.TRUE.equals(candidate.get("active"))) {
+            db.queryForList("SELECT pg_advisory_xact_lock(hashtext('spine_motion.reminder_rules'))");
+            if (counted("""
+                SELECT COUNT(*) FROM reminders WHERE active AND channel='In-App'
+                  AND NOT appointment_specific AND minutes_before=? AND id<>?
+                """,
+                minutes, id == null ? -1L : id) > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "An active reminder already uses this timing.");
+            }
+        }
     }
 
-    @PostMapping("/reminders/deliveries/{deliveryId}/retry")
-    @Transactional
-    public Map<String, Boolean> retryReminder(@PathVariable long deliveryId, HttpServletRequest request) {
-        var a = actor(request);
-        if (!owner(a)) throw denied();
-        int updated = db.update("""
-            UPDATE appointment_reminder_deliveries d SET status='Queued',detail=NULL
-            FROM appointments a, reminders r
-            WHERE d.id=? AND d.status='Failed' AND a.id=d.appointment_id AND r.id=d.reminder_id
-              AND r.channel='Email' AND a.status='Scheduled' AND CURRENT_TIMESTAMP < d.scheduled_for
-              AND d.scheduled_for=(a.visit_date + a.visit_time) AT TIME ZONE 'Asia/Manila'
-            """, deliveryId);
-        if (updated == 0) throw bad("Only failed reminders for upcoming appointments can be retried");
-        log(a, "RETRY_REMINDER", "appointment_reminder_deliveries", deliveryId, null, null);
-        return Map.of("ok", true);
+    private void reminderTarget(Map<String, Object> input, Map<String, Object> values, Map<String, Object> old) {
+        if (!input.containsKey("target_patient_id") && !input.containsKey("target_appointment_id")) return;
+        if (old != null && !Boolean.TRUE.equals(old.get("appointment_specific"))) {
+            throw bad("A clinic-wide rule must remain clinic-wide.");
+        }
+        long patientId = id(input.get("target_patient_id"));
+        long appointmentId = id(input.get("target_appointment_id"));
+        if (patientId < 1 || appointmentId < 1) throw bad("Select a patient and an appointment.");
+        values.put("appointment_specific", true);
+        values.put("target_patient_id", patientId);
+        values.put("target_appointment_id", appointmentId);
+    }
+
+    private ResponseStatusException duplicateTargetReminder() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "A reminder for this appointment already uses this timing.");
     }
 
     private static final String BILL_APPOINTMENTS = """
@@ -2266,6 +2303,10 @@ public class ClinicApi {
             return Map.of("id", noteId);
         }
         b = new LinkedHashMap<>(b);
+        if (t.equals("reminders")) {
+            if (b.containsKey("channel")) ReminderTemplates.channel(b.get("channel"));
+            b.put("channel", ReminderTemplates.CHANNEL);
+        }
         if (patient(a)) {
             b.put("patient_id", a.get("patient_id"));
             if (t.equals("appointments")) {
@@ -2351,8 +2392,32 @@ public class ClinicApi {
             throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00."
                 : t.equals("recurring") ? INVALID_RECURRING_AMOUNT : "Amount must be positive");
         }
-        if (t.equals("reminders") && dec(v.get("minutes_before")).signum() <= 0) throw bad("Reminder timing must be positive");
-        long rid = insert(t, v);
+        if (t.equals("reminders")) {
+            v.putIfAbsent("active", true);
+            reminderTarget(b, v, null);
+            v.put("created_by", a.get("id"));
+            validateReminder(v, v, null);
+        }
+        final long rid;
+        try {
+            rid = insert(t, v);
+        } catch (DuplicateKeyException error) {
+            if (t.equals("reminders") && Boolean.TRUE.equals(v.get("appointment_specific"))) throw duplicateTargetReminder();
+            throw error;
+        }
+        if (t.equals("reminders") && Boolean.TRUE.equals(v.get("appointment_specific")) && Boolean.TRUE.equals(v.get("active"))) {
+            db.update("""
+                INSERT INTO appointment_reminder_deliveries(appointment_id,reminder_id,patient_id,channel,scheduled_for,due_at,status)
+                SELECT a.id,r.id,a.patient_id,'In-App',start_at, start_at-r.minutes_before*INTERVAL '1 minute','Scheduled'
+                FROM reminders r JOIN appointments a ON a.id=r.target_appointment_id
+                CROSS JOIN LATERAL (SELECT (a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila' AS start_at) t
+                WHERE r.id=? AND NOT EXISTS (
+                    SELECT 1 FROM appointment_reminder_deliveries d
+                    WHERE d.appointment_id=a.id AND d.patient_id=a.patient_id AND d.channel='In-App'
+                      AND d.available_at IS NOT NULL AND d.scheduled_for=start_at AND d.due_at=start_at-r.minutes_before*INTERVAL '1 minute'
+                )
+                """, rid);
+        }
         log(a, "CREATE", t, rid, null, t.equals("messages") ? Map.of("patient_id", v.get("patient_id")) : safe(v));
         return exerciseReused ? Map.of("id", rid, "exercise_reused", true) : Map.of("id", rid);
     }
@@ -2405,7 +2470,8 @@ public class ClinicApi {
             return Map.of("ok", true);
         }
         if (patient(a) || Set.of("payments", "bills", "messages").contains(t)) throw denied();
-        var old = row("SELECT * FROM \"" + t + "\" WHERE id=? FOR UPDATE", rid);
+        String reminderScope = "reminders".equals(t) ? " AND channel='In-App'" : "";
+        var old = row("SELECT * FROM \"" + t + "\" WHERE id=?" + reminderScope + " FOR UPDATE", rid);
         if (t.equals("patients") && old.get("archived_at") != null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Active patient record not found");
         }
@@ -2436,6 +2502,7 @@ public class ClinicApi {
             && counted("SELECT COUNT(*) FROM notes WHERE program_id=?", rid) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "An exercise program linked to a treatment note must remain with its patient.");
         }
+        if (t.equals("reminders")) reminderTarget(b, v, old);
         var merged = new LinkedHashMap<>(old);
         merged.putAll(v);
         for (var f : fields(t)) {
@@ -2449,8 +2516,9 @@ public class ClinicApi {
             throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00."
                 : t.equals("recurring") ? INVALID_RECURRING_AMOUNT : "Amount must be positive");
         }
-        if (t.equals("reminders") && v.containsKey("minutes_before") && dec(v.get("minutes_before")).signum() <= 0) {
-            throw bad("Reminder timing must be positive");
+        if (t.equals("reminders")) {
+            validateReminder(v, merged, rid);
+            v.put("updated_at", java.sql.Timestamp.from(Instant.now()));
         }
         if (t.equals("appointments")) {
             if (v.containsKey("patient_id") && !Objects.equals(v.get("patient_id"), old.get("patient_id"))
@@ -2608,7 +2676,12 @@ public class ClinicApi {
             requireActivePatient(v.get("patient_id"));
         }
         merged.putAll(v);
-        update(t, rid, v);
+        try {
+            update(t, rid, v);
+        } catch (DuplicateKeyException error) {
+            if (t.equals("reminders") && Boolean.TRUE.equals(merged.get("appointment_specific"))) throw duplicateTargetReminder();
+            throw error;
+        }
         if (t.equals("patients") && !Objects.equals(old.get("name"), merged.get("name"))) {
             db.update("UPDATE users SET name=? WHERE patient_id=? AND role='PATIENT'", merged.get("name"), rid);
         }
@@ -2634,7 +2707,8 @@ public class ClinicApi {
             return Map.of("ok", true);
         }
         if (!owner(a) || Set.of("users", "messages", "bills", "payments").contains(t)) throw denied();
-        var old = row("SELECT * FROM \"" + t + "\" WHERE id=? FOR UPDATE", rid);
+        String reminderScope = "reminders".equals(t) ? " AND channel='In-App'" : "";
+        var old = row("SELECT * FROM \"" + t + "\" WHERE id=?" + reminderScope + " FOR UPDATE", rid);
         if (t.equals("services")) {
             if (db.update("UPDATE services SET active=FALSE,updated_at=CURRENT_TIMESTAMP WHERE id=? AND active", rid) > 0) {
                 log(a, "DEACTIVATE", t, rid, safe(old), Map.of("active", false));
@@ -2654,7 +2728,10 @@ public class ClinicApi {
         if (t.equals("recurring") && counted("SELECT COUNT(*) FROM expenses WHERE recurring_id=?", rid) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This schedule has recorded expenses and must be kept for financial history.");
         }
-        if (t.equals("reminders") && counted("SELECT COUNT(*) FROM appointment_reminder_deliveries WHERE reminder_id=?", rid) > 0) {
+        if (t.equals("reminders") && counted("""
+            SELECT COUNT(*) FROM appointment_reminder_deliveries WHERE reminder_id=?
+              AND (channel IS DISTINCT FROM 'In-App' OR status<>'Scheduled' OR attempts>0 OR available_at IS NOT NULL)
+            """, rid) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot delete this reminder setting because it has delivery history.");
         }
         deleteRecord(t, rid, "record");
@@ -2717,7 +2794,12 @@ public class ClinicApi {
         if (counted("SELECT COUNT(*) FROM bills WHERE appointment_id=?", appointmentId) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot delete this appointment because it has a bill.");
         }
-        if (counted("SELECT COUNT(*) FROM appointment_reminder_deliveries WHERE appointment_id=?", appointmentId) > 0) {
+        // The appointment row is locked. An unattempted scheduled job can be
+        // removed by the existing foreign key without losing delivery history.
+        if (counted("""
+            SELECT COUNT(*) FROM appointment_reminder_deliveries WHERE appointment_id=?
+              AND (channel IS DISTINCT FROM 'In-App' OR status<>'Scheduled' OR attempts>0 OR available_at IS NOT NULL)
+            """, appointmentId) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot delete this appointment because it has reminder delivery history.");
         }
         deleteRecord("appointments", appointmentId, "appointment");

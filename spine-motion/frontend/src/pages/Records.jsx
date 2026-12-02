@@ -29,7 +29,7 @@ import { OTHERS_OPTION, exerciseDefaults, filterExerciseOptions, isValidExercise
 import { exerciseProgramNamesPath, filterExerciseProgramNames } from '../services/exerciseProgramNames';
 import { eligibleNoteAppointment } from '../services/treatmentNotes';
 import { formatConsentDate, formatDateOfBirth } from '../services/dateFormatting';
-import { appointmentDateValue, appointmentTimeValue, formatAppointmentDate, formatAppointmentTime, formatAppointmentInstant } from '../services/appointmentDisplay';
+import { appointmentDateValue, appointmentTimeValue, formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
 import { useData, Heading, Modal, Display, Status } from '../components/Common';
 const savedExerciseOption = '__saved_exercise__';
 const statusField = { key: 'status', label: 'Status', type: 'text' };
@@ -43,7 +43,6 @@ export default function Records({ module, user, refreshAccess }) {
     // Load this module and the related records used by dropdown fields.
     const refsNeeded = [...new Set(m.fields.filter(f => f.type === 'ref').map(f => f.ref))];
     const paths = [...new Set([module, ...refsNeeded.filter(t => canView(user, t))])].map(x => '/records/' + x);
-    if (module === 'reminders' && owner) paths.push('/reminders/deliveries');
     if (!patient && refsNeeded.includes('patients') && canView(user, 'patients')) {
         paths.push('/records/patients/archived-references');
     }
@@ -482,15 +481,6 @@ export default function Records({ module, user, refreshAccess }) {
         finally {
             deleteInFlight.current = false;
             setDeleteBusy(false);
-        }
-    }
-    async function retryReminder(id) {
-        setErr('');
-        try {
-            await api(`/reminders/deliveries/${id}/retry`, { method: 'POST' });
-            refresh();
-        } catch (e) {
-            setErr(e.message);
         }
     }
     async function cancelPatientAppointment() {
@@ -1010,19 +1000,5 @@ export default function Records({ module, user, refreshAccess }) {
         </div>}
         {module === 'appointments' && treatmentNoteAction(detail)}
     </Modal>}{noteDialog && <TreatmentNoteDialog {...noteDialog} user={user} canEdit={canWriteTreatmentNotes} close={() => setNoteDialog(null)}
-        onSaved={message => { setNoteDialog(null); setNoteMessage(message); refreshNoteLinks(); }}/>}
-    {module === 'reminders' && owner && <section className="card">
-        <div className="pagehead">
-            <h2>Email reminder delivery</h2>
-            <button type="button" className="btn outline" onClick={refresh} disabled={loading}>Refresh deliveries</button>
-        </div>
-        {(data['/reminders/deliveries'] || []).map(delivery => <div className="listrow" key={delivery.id}>
-            <div><b>Appointment #{delivery.appointment_id}</b>
-                <p className="muted">{delivery.detail || formatAppointmentInstant(delivery.attempted_at || delivery.scheduled_for)}</p></div>
-            <Status value={delivery.status}/>
-            {delivery.status === 'Failed' && <button className="btn outline"
-                onClick={() => retryReminder(delivery.id)}>Retry</button>}
-        </div>)}
-        {!loading && !error && !data['/reminders/deliveries']?.length && <p className="empty">No email deliveries yet.</p>}
-    </section>}</>;
+        onSaved={message => { setNoteDialog(null); setNoteMessage(message); refreshNoteLinks(); }}/>}</>;
 }

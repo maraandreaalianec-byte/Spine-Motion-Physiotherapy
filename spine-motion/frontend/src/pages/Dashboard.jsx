@@ -2,8 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useData, Heading, Modal, Stat, Status } from '../components/Common';
 import MeetingLink from '../components/MeetingLink';
+import PatientReminderBell from '../components/PatientReminderBell';
 import { PatientTreatmentSummaries } from './TreatmentNotes';
-import { today } from '../services/api';
+import { api, today } from '../services/api';
 import { sumCents } from '../services/financialReport';
 import { paymentPeso } from '../services/paymentForm';
 import { unpaidOccurrenceDates } from '../services/recurringSchedule';
@@ -30,9 +31,10 @@ export default function Dashboard({ user }) {
     const get = module => data['/records/' + module] || [];
     const [period, setPeriod] = useState('month');
     const [appointmentId, setAppointmentId] = useState(null);
+    const [reminderAppointment, setReminderAppointment] = useState(null);
     const date = today();
     const appointments = get('appointments');
-    const detail = patient && appointments.find(row => row.id === appointmentId);
+    const detail = patient && (reminderAppointment || appointments.find(row => row.id === appointmentId));
     const bills = get('bills');
     const patients = get('patients');
     const inRange = row => period === 'today'
@@ -56,9 +58,12 @@ export default function Dashboard({ user }) {
     return <>
         <Heading title={patient ? `Welcome, ${user.name}` : 'Clinic Dashboard'}
             description={formatDateOnly(date) + ' · ' + (patient ? 'Your care at a glance' : 'Manage your clinic with clarity.')}>
-            {allowed('appointments') && <Link className="btn" to="/appointments">
-                {patient ? 'Book a visit' : canWrite(user, 'appointments') ? 'Manage appointments' : 'View appointments'}
-            </Link>}
+            {allowed('appointments') && (patient ? <div className="patient-dashboard-actions">
+                <PatientReminderBell viewAppointment={async id => setReminderAppointment(await api('/appointments/' + id))}/>
+                <Link className="btn" to="/appointments">Book a visit</Link>
+            </div> : <Link className="btn" to="/appointments">
+                {canWrite(user, 'appointments') ? 'Manage appointments' : 'View appointments'}
+            </Link>)}
         </Heading>
         {error && <section className="card" role="alert">
             <p className="error">{error}</p>
@@ -163,7 +168,10 @@ export default function Dashboard({ user }) {
                 {canViewReports(user) && <Link className="btn outline" style={{ marginTop: 18 }} to="/reports">Financial reports</Link>}
             </section>}
         </>}
-        {detail && <Modal title={`Appointment details · #${detail.id}`} close={() => setAppointmentId(null)}>
+        {detail && <Modal title={`Appointment details · #${detail.id}`} close={() => {
+            setAppointmentId(null);
+            setReminderAppointment(null);
+        }}>
             {syncError && <p className="error" role="alert">{syncError}</p>}
             <div className="listrow"><span className="muted">Service</span><span>{detail.service_name || 'Visit'}</span></div>
             <div className="listrow"><span className="muted">Appointment date</span><span>{formatAppointmentDate(detail.visit_date)}</span></div>
