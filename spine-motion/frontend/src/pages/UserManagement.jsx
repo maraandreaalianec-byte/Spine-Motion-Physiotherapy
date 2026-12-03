@@ -31,7 +31,15 @@ function draftFor(account) {
     };
 }
 
-function accountPayload(form, account, resetting) {
+function passwordIssue(password) {
+    if (!password) return '';
+    if (password.length < 12 || new TextEncoder().encode(password).length > 72) {
+        return 'Use at least 12 characters and at most 72 UTF-8 bytes for the password.';
+    }
+    return '';
+}
+
+function accountPayload(form, account) {
     const patient = form.role === 'PATIENT';
     const newPatient = patient && form.create_patient;
     const linkedPatient = patient && !newPatient;
@@ -54,15 +62,21 @@ function accountPayload(form, account, resetting) {
     if ((payload.birth_date && payload.birth_date > today()) || (payload.consent_date && payload.consent_date > today())) {
         throw new Error('Dates must be today or earlier.');
     }
-    if ((!account || resetting) && form.password) {
-        if (form.password.length < 12 || new TextEncoder().encode(form.password).length > 72) {
-            throw new Error('Use at least 12 characters and at most 72 UTF-8 bytes for the temporary password.');
-        }
+    const invalidPassword = passwordIssue(form.password);
+    if (invalidPassword) throw new Error(invalidPassword);
+    if (form.password) {
         payload.password = form.password;
-    } else if (resetting) {
-        throw new Error('Enter or generate a temporary password for the reset.');
     }
     return payload;
+}
+
+function VisibilityIcon({ visible }) {
+    return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/>
+        <circle cx="12" cy="12" r="3"/>
+        {visible && <path d="m4 4 16 16"/>}
+    </svg>;
 }
 
 function PermissionItems({ permissions }) {
@@ -119,14 +133,17 @@ function Details({ account, close }) {
 
 function AccountForm({ account, user, patients, accounts, staffPermissions, close, saved }) {
     const [form, setForm] = useState(() => draftFor(account));
-    const [resetting, setResetting] = useState(false);
+    const [passwordVisible, setPasswordVisible] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const inFlight = useRef(false);
+    const passwordInput = useRef(null);
     const self = String(account?.id) === String(user.id);
     const patient = form.role === 'PATIENT';
     const archived = patient && Boolean(form.patient_archived_at);
     const readonlyRole = self || account?.legacy_activation_pending;
+    const passwordLocked = Boolean(account && (self || account.legacy_activation_pending));
+    const invalidPassword = passwordIssue(form.password);
     const occupied = new Set(accounts.filter(row => row.patient_id != null && row.id !== account?.id)
         .map(row => String(row.patient_id)));
     const eligible = patients.filter(row => !occupied.has(String(row.id)));
@@ -156,6 +173,19 @@ function AccountForm({ account, user, patients, accounts, staffPermissions, clos
         set('password', Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''));
     }
 
+    function togglePasswordVisibility() {
+        const input = passwordInput.current;
+        const start = input?.selectionStart ?? null;
+        const end = input?.selectionEnd ?? null;
+        setPasswordVisible(current => !current);
+        window.requestAnimationFrame(() => {
+            const current = passwordInput.current;
+            if (!current) return;
+            current.focus({ preventScroll: true });
+            if (start !== null && end !== null) current.setSelectionRange(start, end);
+        });
+    }
+
     async function submit(event) {
         event.preventDefault();
         if (inFlight.current) return;
@@ -163,11 +193,11 @@ function AccountForm({ account, user, patients, accounts, staffPermissions, clos
         setBusy(true);
         setError('');
         try {
-            const payload = accountPayload(form, account, resetting);
+            const payload = accountPayload(form, account);
             const result = await api(account ? accountsPath + '/' + account.id : accountsPath, {
                 method: account ? 'PUT' : 'POST', body: JSON.stringify(payload),
             });
-            saved(account, form.username.trim(), result.temporaryPassword || payload.password);
+            saved(account, form.username.trim(), account ? '' : result.temporaryPassword || payload.password);
         } catch (failure) {
             setError(failure.message);
         } finally {
@@ -200,23 +230,44 @@ function AccountForm({ account, user, patients, accounts, staffPermissions, clos
                             <input type="checkbox" checked={Boolean(form.active)} disabled={self}
                                 onChange={e => set('active', e.target.checked)}/> Active Account
                         </label>
-                        {account && !self && !account.legacy_activation_pending && <label className="account-check wide">
-                            <input type="checkbox" checked={resetting} onChange={e => {
-                                setResetting(e.target.checked);
-                                set('password', '');
-                            }}/> Reset Password
-                        </label>}
-                        {(!account || resetting) && <div className="wide">
-                            <label className="field">Temporary Password
-                                <input type="password" autoComplete="new-password" minLength={12} maxLength={72}
-                                    required={resetting} value={form.password} onChange={e => set('password', e.target.value)}/>
-                            </label>
-                            <div className="account-password-help">
-                                <small className="muted">{account ? 'The user must change this password at next sign-in.'
-                                    : 'Leave blank to generate a unique password. The user must change it at first sign-in.'}</small>
-                                <button type="button" className="btn outline" onClick={generate}>Generate</button>
+                        <div className="wide">
+                            <div className="field">
+                                <label htmlFor={account ? 'account-add-password' : 'account-temporary-password'}>
+                                    {account ? 'Add Password' : 'Temporary Password'}
+                                </label>
+                                {account ? <span className="account-password-control">
+                                    <input ref={passwordInput} id="account-add-password" type={passwordVisible ? 'text' : 'password'}
+                                        autoComplete="new-password" maxLength={72} placeholder="Enter new password"
+                                        value={form.password} disabled={passwordLocked}
+                                        aria-invalid={Boolean(invalidPassword)}
+                                        aria-describedby="account-password-help account-password-validation"
+                                        onChange={e => set('password', e.target.value)}/>
+                                    <button type="button" className="account-password-toggle"
+                                        aria-label={passwordVisible ? 'Hide Password' : 'Show Password'}
+                                        aria-pressed={passwordVisible} disabled={passwordLocked}
+                                        onMouseDown={e => e.preventDefault()}
+                                        onClick={togglePasswordVisibility}>
+                                        <VisibilityIcon visible={passwordVisible}/>
+                                    </button>
+                                </span> : <input id="account-temporary-password" type="password" autoComplete="new-password" maxLength={72}
+                                    value={form.password} aria-invalid={Boolean(invalidPassword)}
+                                    aria-describedby="account-password-validation"
+                                    onChange={e => set('password', e.target.value)}/>}
                             </div>
-                        </div>}
+                            <div className={`account-password-help${account ? '' : ' account-password-help-create'}`}>
+                                <small className="muted" id={account ? 'account-password-help' : undefined}>
+                                    {account ? 'Leave blank to keep the existing password.'
+                                        : 'Leave blank to generate a unique password. The user must change it at first sign-in.'}
+                                </small>
+                                {!account && <button type="button" className="btn outline" onClick={generate}>Generate</button>}
+                            </div>
+                            <div id="account-password-validation" className={account ? 'account-password-validation' : undefined} aria-live="polite">
+                                {account && invalidPassword && <small className="error">{invalidPassword}</small>}
+                            </div>
+                            {passwordLocked && <small className="muted">{self
+                                ? 'Use Account Profile to change your own password.'
+                                : 'Complete this account’s pending password setup before editing its password.'}</small>}
+                        </div>
                         {patient && <div className="wide formgrid">
                             {(!account?.patient_id || form.role !== account.role) && <div className="field wide">
                                 <label htmlFor="account-patient-mode">Patient Record</label>

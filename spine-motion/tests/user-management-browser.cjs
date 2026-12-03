@@ -75,6 +75,7 @@ async function verify() {
         await page.getByRole('button', { name: /Create Account/ }).click();
         const create = dialog(page, 'Create Account');
         assert.equal(await create.getByLabel(/Condition|Diagnosis/).count(), 0);
+        assert.equal(await create.getByRole('button', { name: 'Generate', exact: true }).count(), 1);
         await create.getByLabel('Full Name', { exact: true }).fill('QA Staff ' + tag);
         await create.getByLabel('Username', { exact: true }).fill(staffName);
         await create.getByLabel('Date of Birth').fill('1994-07-08');
@@ -116,7 +117,15 @@ async function verify() {
 
         await button(row(page, staffName), 'Edit').click();
         const edit = dialog(page, 'Edit Account');
-        assert.equal(await edit.getByLabel(/Condition|Diagnosis|Temporary Password/).count(), 0);
+        assert.equal(await edit.getByLabel(/Condition|Diagnosis/).count(), 0);
+        const addPassword = edit.getByLabel('Add Password', { exact: true });
+        assert.equal(await addPassword.isVisible(), true);
+        assert.equal(await addPassword.getAttribute('type'), 'password');
+        assert.equal(await addPassword.getAttribute('placeholder'), 'Enter new password');
+        assert.equal(await addPassword.inputValue(), '');
+        await edit.getByText('Leave blank to keep the existing password.', { exact: true }).waitFor();
+        assert.equal(await edit.getByRole('button', { name: 'Generate', exact: true }).count(), 0);
+        assert.equal(await edit.getByRole('checkbox', { name: 'Reset Password', exact: true }).count(), 0);
         assert.equal(await edit.getByLabel('Email', { exact: true }).inputValue(), staffName + '@example.test');
         await edit.getByLabel('Authorize Clinical Documentation').uncheck();
         await edit.getByLabel('Address').fill('Fictional clinic contact');
@@ -125,17 +134,44 @@ async function verify() {
         assert.equal((await api(staff, '/me')).clinical_notes_access, false);
         assert.equal((await api(staff, '/me')).address, 'Fictional clinic contact');
 
+        const unchangedPasswordSession = await browser.newContext({ baseURL: frontend.origin });
+        const unchangedLogin = await api(unchangedPasswordSession, '/login', 'POST',
+            { username: staffName, portal: 'clinic', password: staffTemporary + ' changed' });
+        assert.equal(unchangedLogin.codeRequired, false);
+        assert.equal((await api(unchangedPasswordSession, '/me')).id, staffAccount.id);
+
         await button(row(page, staffName), 'Edit').click();
-        await edit.getByLabel('Reset Password').check();
-        await edit.getByLabel('Temporary Password').fill(currentPassword);
+        const editPassword = edit.getByLabel('Add Password', { exact: true });
+        await editPassword.fill(currentPassword.slice(0, 5));
+        await editPassword.evaluate(input => input.setSelectionRange(2, 2));
+        const hiddenBounds = await editPassword.boundingBox();
+        await button(edit, 'Show Password').click();
+        assert.equal(await editPassword.getAttribute('type'), 'text');
+        assert.equal(await editPassword.inputValue(), currentPassword.slice(0, 5));
+        assert.equal(await editPassword.evaluate(input => input.selectionStart), 2);
+        const visibleBounds = await editPassword.boundingBox();
+        assert.equal(visibleBounds.width, hiddenBounds.width);
+        assert.equal(visibleBounds.height, hiddenBounds.height);
+        assert.equal(await edit.isVisible(), true);
+        await button(edit, 'Hide Password').click();
+        assert.equal(await editPassword.getAttribute('type'), 'password');
+        assert.equal(await editPassword.inputValue(), currentPassword.slice(0, 5));
+        assert.equal(await editPassword.evaluate(input => input.selectionStart), 2);
         await button(edit, 'Save Changes').click();
-        await button(credentials, 'Done').click();
+        await edit.locator('.account-feedback').getByRole('alert').getByText(/at least 12 characters/).waitFor();
+        assert.equal(await edit.isVisible(), true);
+        await editPassword.fill(currentPassword);
+        await button(edit, 'Save Changes').click();
+        await page.getByText('Account updated.', { exact: true }).waitFor();
+        assert.equal(await dialog(page, 'Temporary Password').count(), 0);
         const pendingStaff = await browser.newContext({ baseURL: frontend.origin });
+        await api(pendingStaff, '/login', 'POST', { username: staffName, portal: 'clinic', password: staffTemporary + ' changed' }, 401);
         assert.equal((await api(pendingStaff, '/login', 'POST', { username: staffName, portal: 'clinic', password: currentPassword })).codeRequired, false);
         const replacement = currentPassword + ' changed';
         const nextStaff = await browser.newContext({ baseURL: frontend.origin });
         await api(nextStaff, '/login', 'POST', { username: staffName, portal: 'clinic', password: currentPassword });
         await api(nextStaff, '/activation', 'POST', { password: replacement, confirmPassword: replacement });
+        await api(pendingStaff, '/login', 'POST', { username: staffName, portal: 'clinic', password: currentPassword }, 401);
         await api(pendingStaff, '/activation', 'POST', { password: currentPassword + ' expired', confirmPassword: currentPassword + ' expired' }, 401);
         await api(staff, '/me', 'GET', undefined, 401);
         await api(owner, accounts + '/' + staffAccount.id, 'PUT', { active: false });

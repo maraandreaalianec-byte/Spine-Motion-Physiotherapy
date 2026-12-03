@@ -26,32 +26,54 @@ async function verify() {
         const patientName = 'Fictional "CSV", Browser Patient ' + suffix;
         await page.goto('/imports');
         await page.getByRole('heading', { name: 'Previous records import' }).waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Validate CSV' }).count(), 0);
         const file = page.locator('input[type=file]');
         const confirm = page.getByRole('button', { name: 'Confirm import' });
-        const validate = page.getByRole('button', { name: 'Validate CSV', exact: true });
         const header = 'name,birth_date,mobile,condition_name,consent,consent_date,source_id\r\n';
-        const patientRow = `"Fictional ""CSV"", Browser Patient ${suffix}",1999-05-14,09171230045,"Fictional condition",true,2024-04-12,patient-001\r\n`;
+        const patientRow = `"Fictional ""CSV"", Browser Patient ${suffix}","May 14, 1999",09171230045,"Fictional condition",true,"April 12, 2024",patient-001\r\n`;
         const csv = header + patientRow
-            + 'Fictional Rejected,1999-05-14,09171230046,Fictional,false,2024-04-12';
+            + '"Fictional Rejected","May 14, 1999",09171230046,Fictional,false,"April 12, 2024"';
         const select = buffer => file.setInputFiles({ name: 'fictional-patients.csv', mimeType: 'text/csv', buffer: Buffer.from(buffer) });
-        await page.getByLabel('Source name').fill('browser-qa-' + suffix);
         await page.getByRole('button', { name: 'Download CSV Template' }).waitFor();
-        for (const type of ['patients', 'appointments', 'notes', 'bills', 'payments', 'expenses']) {
+        for (const type of ['patients', 'appointments', 'notes', 'bills', 'payments', 'expenses', 'services', 'categories', 'income']) {
             await page.getByLabel('Record type').selectOption(type);
             const download = page.waitForEvent('download');
             await page.getByRole('button', { name: 'Download CSV Template' }).click();
             const template = await download;
             assert.equal(template.suggestedFilename(), type + '-template.csv');
             const normalize = text => text.replace(/^\uFEFF/, '').trimEnd();
-            assert.equal(normalize(await readFile(await template.path(), 'utf8')),
+            const downloaded = normalize(await readFile(await template.path(), 'utf8'));
+            assert.equal(downloaded,
                 normalize(await readFile(path.join(__dirname, '../docs/import-templates', template.suggestedFilename()), 'utf8')));
+            if (!['services', 'categories'].includes(type)) assert.match(downloaded, /"December 4, 2026"/);
+            if (type === 'appointments') assert.match(downloaded, /,7:30AM,/);
+            await page.getByText('External IDs are saved automatically for related imports.', { exact: false }).waitFor();
         }
-        await page.getByLabel('Record type').selectOption('patients');
+        await page.getByLabel('Record type').selectOption('categories');
+        let failFirstValidation = true;
+        await page.route('**/api/imports/patients/validate', route => {
+            if (failFirstValidation) {
+                failFirstValidation = false;
+                return route.fulfill({ status: 503, contentType: 'application/json',
+                    body: JSON.stringify({ message: 'Temporary validation outage.' }) });
+            }
+            return route.continue();
+        });
+        await select(header + patientRow);
+        const typeMismatch = page.getByRole('alert').filter({ hasText: 'contains Patient Records' });
+        await typeMismatch.waitFor();
+        assert.ok(await confirm.isDisabled());
+        await typeMismatch.getByRole('button', { name: 'Switch to Patient Records' }).click();
+        const retryValidation = page.getByRole('button', { name: 'Retry validation', exact: true });
+        await retryValidation.waitFor();
+        await retryValidation.click();
+        await page.getByText('1 ready to import', { exact: false }).waitFor();
+        await page.unroute('**/api/imports/patients/validate');
+
         await select(csv.replace('Fictional Rejected', 'Fiction"al Rejected'));
         await page.getByText('malformed CSV quote', { exact: false }).waitFor();
         assert.ok(await confirm.isDisabled());
         await select(csv + ',rejected');
-        await validate.click();
         await page.getByText('Privacy consent is required', { exact: false }).waitFor();
         assert.ok(await confirm.isDisabled());
         const validationDownload = page.waitForEvent('download');
@@ -60,7 +82,6 @@ async function verify() {
         assert.match(validationCsv, /Privacy consent is required/);
         await select(header + patientRow);
         await page.getByText(patientName, { exact: true }).waitFor();
-        await validate.click();
         await page.getByText('1 ready to import', { exact: false }).waitFor();
         await confirm.click();
         const modal = page.getByRole('dialog', { name: 'Confirm CSV Import' });
@@ -72,78 +93,48 @@ async function verify() {
         await page.getByText('1 record saved.', { exact: false }).waitFor();
         await page.getByText('Temporary patient credentials', { exact: true }).waitFor();
         await select(header + patientRow);
-        await validate.click();
         await page.getByText('1 duplicates', { exact: false }).waitFor();
         assert.ok(await confirm.isDisabled());
-        const updatedCsrf = (await (await context.request.get('/api/csrf')).json()).token;
         const serviceName = 'Browser QA Service ' + suffix;
-        const service = await (await context.request.post('/api/records/services', {
-            headers: { 'X-CSRF-TOKEN': updatedCsrf }, data: { name: serviceName, rate: 900 },
-        })).json();
+        await page.getByLabel('Record type').selectOption('services');
+        await select(`name,rate,description,source_id\n${serviceName},900,,s-009`);
+        await page.getByText('1 ready to import', { exact: false }).waitFor();
+        await confirm.click();
+        await page.getByRole('dialog', { name: 'Confirm CSV Import' })
+            .getByRole('button', { name: 'Import Records', exact: true }).click();
+        await page.getByText('1 record saved.', { exact: false }).waitFor();
         const [clinicYear, clinicMonth] = new Intl.DateTimeFormat('en-CA', {
             timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
         }).format(new Date()).split('-').map(Number);
-        const visitDate = new Date(Date.UTC(clinicYear, clinicMonth - 2, 11)).toISOString().slice(0, 10);
+        const visitDate = new Date(Date.UTC(clinicYear, clinicMonth - 2, 11));
+        const visitDateHuman = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric',
+        }).format(visitDate);
         await page.getByLabel('Record type').selectOption('appointments');
-        assert.equal(await file.inputValue(), '');
+        await page.getByRole('alert').filter({ hasText: 'contains Services' }).waitFor();
+        assert.notEqual(await file.inputValue(), '');
         await select('patient_id,service_id,visit_date,visit_time,status,visit_type,source_id\n'
-            + `patient-001,s-009,${visitDate},09:30,Completed,In clinic,visit-003`);
-        await validate.click();
-        await page.getByText('1 with unresolved references', { exact: false }).waitFor();
-        await page.getByRole('button', { name: 'Map Reference', exact: true }).click();
-        const mapper = page.getByRole('dialog', { name: 'Map Database Reference' });
-        await mapper.getByRole('checkbox', { name: /Apply this choice to all rows/ }).check();
-        let respond;
-        const delayed = new Promise(resolve => { respond = resolve; });
-        await page.route('**/api/imports/reference-options/services?*', route =>
-            new URL(route.request().url()).searchParams.get('q') === serviceName ? delayed.then(() => route.continue()) : route.continue());
-        const serviceSearch = mapper.getByRole('combobox', { name: 'Search services' });
-        await serviceSearch.fill(serviceName);
-        await mapper.getByText('Loading choices…', { exact: true }).waitFor();
-        assert.equal(await mapper.getByText('No eligible records match this search.').count(), 0);
-        respond();
-        await mapper.getByRole('option', { name: new RegExp(serviceName) }).click();
+            + `patient-001,s-009,"${visitDateHuman}",9:30AM,Completed,In clinic,visit-003`);
+        await page.getByText('2 references resolved', { exact: true }).waitFor();
         await page.getByText('1 ready to import', { exact: false }).waitFor();
+        await page.getByText(visitDateHuman, { exact: true }).waitFor();
+        await page.getByText('9:30AM', { exact: true }).waitFor();
         await confirm.click();
         await modal.getByRole('button', { name: 'Import Records', exact: true }).click();
         await page.getByText('1 record saved.', { exact: false }).waitFor();
-        const mappingDownload = page.waitForEvent('download');
-        await page.getByRole('button', { name: 'Export ID Mappings' }).click();
-        const mappingFile = await mappingDownload;
-        assert.equal(mappingFile.suggestedFilename(), 'browser-qa-' + suffix + '-clinic-mappings.json');
-        const exported = JSON.parse(await readFile(await mappingFile.path(), 'utf8'));
-        assert.equal(exported.source, 'browser-qa-' + suffix);
-        for (const [recordType, external] of [['patients', 'patient-001'], ['appointments', 'visit-003'], ['services', 's-009']]) {
-            assert.ok(exported.mappings.some(row => row.record_type === recordType && row.source_id === external
-                && /^[1-9]\d*$/.test(row.record_id)));
-        }
-
-        const referenceDownload = page.waitForEvent('download');
-        await page.getByRole('button', { name: 'Download Reference List' }).click();
-        const referenceCsv = await referenceDownload;
-        assert.equal(referenceCsv.suggestedFilename(), 'patients-reference-list.csv');
-        assert.match(await readFile(await referenceCsv.path(), 'utf8'), /"id","label"/);
 
         await select('patient_name,service_name,visit_date,visit_time,status,visit_type\n'
-            + `"Fictional ""CSV"",   Browser Patient ${suffix}",${serviceName},2023-08-12,13:30,Completed,In clinic\n`
-            + 'Unknown Patient,Unknown Service,2023-08-12,15:30,Completed,In clinic');
-        await validate.click();
-        await page.getByText('1 with unresolved references', { exact: true }).waitFor();
+            + `"Fictional ""CSV"",   Browser Patient ${suffix}",${serviceName},"August 12, 2023",1:30 PM,Completed,In clinic\n`
+            + 'Unknown Patient,Unknown Service,"August 12, 2023",3:30PM,Completed,In clinic');
+        await page.getByText('1 need information', { exact: true }).waitFor();
         assert.ok(await confirm.isDisabled());
         const statusFilter = page.getByLabel('Filter validation results');
         await statusFilter.selectOption('ready');
         assert.equal(await page.locator('.import-preview tbody tr').count(), 1);
-        await page.getByText('1:30 PM', { exact: true }).waitFor();
+        await page.getByText('1:30PM', { exact: true }).waitFor();
         await statusFilter.selectOption('mapping');
         await page.getByText(/Patient not found.*Import or register/).waitFor();
-        await page.getByRole('button', { name: 'Map Reference', exact: true }).first().click();
-        await page.route('**/api/imports/reference-options/patients?*', route => route.fulfill({ status: 503,
-            contentType: 'application/json', body: JSON.stringify({ message: 'Reference lookup temporarily unavailable.' }) }));
-        await mapper.getByRole('combobox', { name: 'Search patients' }).fill('unavailable');
-        await mapper.getByRole('alert').filter({ hasText: 'Reference lookup temporarily unavailable.' }).waitFor();
-        assert.equal(await mapper.getByText('No eligible records match this search.').count(), 0);
-        await mapper.getByRole('button', { name: 'Cancel', exact: true }).click();
-        await page.unroute('**/api/imports/reference-options/patients?*');
+        await page.getByText('Correct unresolved IDs or names in the CSV', { exact: false }).waitFor();
         await page.goto('/patients');
         const importedPatient = page.getByRole('row').filter({ hasText: patientName });
         await importedPatient.waitFor();
@@ -168,7 +159,7 @@ async function verify() {
         await report.getByText('₱150.00', { exact: true }).waitFor();
         await report.getByText('₱750.00', { exact: true }).waitFor();
         assert.deepEqual(errors, []);
-        console.log('PASS: CSV validation and confirmation, duplicate preview, patient records after reload, appointment picker, and historical report totals.');
+        console.log('PASS: automatic validation and retry, confirmation, duplicate preview, patient records after reload, appointment picker, and historical report totals.');
     } finally {
         await browser.close();
     }

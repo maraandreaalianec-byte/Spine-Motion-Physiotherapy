@@ -1,1 +1,2 @@
 bill_id,amount,payment_date,method,reference_no,patient_id,source_id
+EXAMPLE-BILL-001,1000.00,"December 4, 2026",Cash,,EXAMPLE-PATIENT-001,EXAMPLE-PAYMENT-001

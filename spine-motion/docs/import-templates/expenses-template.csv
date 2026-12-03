@@ -1,1 +1,2 @@
 category_id,description,payee,amount,transaction_date,receipt_name,payment_method,reference_no,notes,source_id
+EXAMPLE-CATEGORY-001,Example expense,Example supplier,250.00,"December 4, 2026",,,,,EXAMPLE-EXPENSE-001

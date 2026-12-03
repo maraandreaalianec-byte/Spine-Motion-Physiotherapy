@@ -1,1 +1,2 @@
 patient_id,appointment_id,session_date,diagnosis,subjective,objective,assessment,plan,program_id,source_id
+EXAMPLE-PATIENT-001,EXAMPLE-APPOINTMENT-001,"December 4, 2026",Example diagnosis,Example subjective note,Example objective note,Example assessment,Example treatment plan,,EXAMPLE-NOTE-001

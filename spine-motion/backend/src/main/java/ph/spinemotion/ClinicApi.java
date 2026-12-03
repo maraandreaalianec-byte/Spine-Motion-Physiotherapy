@@ -2615,6 +2615,21 @@ public class ClinicApi {
         return schema;
     }
 
+    @GetMapping("/imports/sources")
+    public List<String> importSources(HttpServletRequest request) {
+        importOwner(request);
+        return db.queryForList("""
+            SELECT source FROM (
+                SELECT source FROM import_record_mappings
+                UNION
+                SELECT new_value->>'source' AS source FROM audit_log
+                WHERE action='IMPORT_BATCH' AND new_value->>'status'='committed'
+                  AND NULLIF(new_value->>'source','') IS NOT NULL
+            ) sources
+            ORDER BY source
+            """, String.class);
+    }
+
     private Map<String, Object> importOwner(HttpServletRequest request) {
         var user = actor(request);
         if (!owner(user)) throw denied();
@@ -2803,16 +2818,14 @@ public class ClinicApi {
 
     private ImportCsv.File batchCsv(String type, MultipartFile file) {
         var columns = batchImportFields(type);
-        var allowed = new LinkedHashSet<String>();
         var required = new LinkedHashSet<String>();
         for (var column : columns) {
             String key = column.get("key").toString();
-            allowed.add(key);
             if (truth(column.get("required"))) required.add(key);
         }
         var alternatives = "appointments".equals(type)
             ? List.of(List.of("patient_id", "patient_name"), List.of("service_id", "service_name")) : List.<List<String>>of();
-        return ImportCsv.read(file, allowed, required, alternatives);
+        return ImportCsv.read(file, ImportCsv.headerNames(type, columns), required, alternatives);
     }
 
     private ImportPlan planImport(String type, String source, ImportCsv.File file, Map<ImportKey, Long> submitted, Object actorId,
@@ -2863,16 +2876,8 @@ public class ClinicApi {
                     switch (column.get("type").toString()) {
                         case "ref" -> resolveImportReference(key, column.get("ref").toString(), externalId(value), values,
                             stored, submitted, resolved, references, issues);
-                        case "date" -> {
-                            if (!value.toString().matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") || value.toString().startsWith("0000")) {
-                                throw bad("Use YYYY-MM-DD for " + column.get("label") + ".");
-                            }
-                        }
-                        case "time" -> {
-                            if (!value.toString().matches("[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,6})?)?")) {
-                                throw bad("Use HH:mm or HH:mm:ss for the appointment time.");
-                            }
-                        }
+                        case "date" -> values.put(key, ImportCsv.parseDate(value.toString(), column.get("label").toString()).toString());
+                        case "time" -> values.put(key, ImportCsv.parseTime(value.toString()).toString());
                         case "checkbox" -> {
                             String consent = value.toString().toLowerCase(Locale.ROOT);
                             if (!Set.of("true","1","yes","false","0","no").contains(consent)) throw bad("Use TRUE or FALSE for consent.");
@@ -2932,7 +2937,8 @@ public class ClinicApi {
         if (manual != null && saved != null && !manual.equals(saved)) {
             issues.add(new ImportIssue("reference", "This external identifier already has a different saved mapping."));
         } else if (chosen == null) {
-            issues.add(new ImportIssue("reference", "Map the external " + column + " before importing."));
+            issues.add(new ImportIssue("reference", "No saved mapping exists for external " + column + " ID " + external
+                + ". Import the related record first under the same source, or correct the CSV to use a verified reference."));
         } else {
             var match = cachedImportReference(type, chosen, resolved);
             if (match.isEmpty()) {
@@ -3031,7 +3037,7 @@ public class ClinicApi {
                 + "WHERE lower(btrim(regexp_replace(name,'[[:space:]]+',' ','g')))=lower(?) ORDER BY id LIMIT 2", name));
             if (manual == null && matches.size() == 1) match = Optional.of(matches.get(0));
             if (manual == null && matches.size() > 1) {
-                issues.add(new ImportIssue("reference", "Multiple " + type + " match the supplied name. Select the correct " + entity + "."));
+                issues.add(new ImportIssue("reference", "Multiple " + type + " match the supplied name. Include a verified ID or correct the name to identify one record."));
                 reference.put("ambiguous", "true");
                 return;
             }
@@ -3043,8 +3049,9 @@ public class ClinicApi {
         }
 
         if (match.isEmpty()) {
-            String nextStep = patient ? "Import or register this patient first, or select an existing patient."
-                : "Add the service under Services and Rates or select an existing service.";
+            String nextStep = patient
+                ? "Import or register this patient first, or include the exact unique patient name in the CSV."
+                : "Add the service under Services and Rates first, or include its exact unique name in the CSV.";
             String reason;
             if (hasId) {
                 reason = clinicIds ? label + " ID " + identifier + " was not found among eligible clinic records."
@@ -3092,7 +3099,8 @@ public class ClinicApi {
             case "patients" -> {
                 requirePatientConsent(normalized);
                 matchingPatient(normalized, null).ifPresent(match -> {
-                    throw duplicateImport("Already matches patient #" + match + ". Map that patient for dependent files.");
+                    throw duplicateImport("Already matches patient #" + match
+                        + ". The existing patient was not changed; use its verified clinic ID in dependent CSV records.");
                 });
                 String identity = normalizePatientName(normalized.get("name").toString()).toLowerCase(Locale.ROOT)
                     + ":" + normalized.get("birth_date") + ":";
@@ -3204,7 +3212,7 @@ public class ClinicApi {
         }
         var services = db.queryForList("SELECT id,name,rate FROM services WHERE id=? AND rate BETWEEN 0 AND 999999999999.99"
             + (locking ? " FOR SHARE" : ""), values.get("service_id"));
-        if (services.isEmpty()) throw bad("Map a service with a valid rate from Services and Rates.");
+        if (services.isEmpty()) throw bad("Choose an existing service with a valid rate from Services and Rates.");
         values.put("service_name_snapshot", services.get(0).get("name"));
         values.put("service_rate", services.get(0).get("rate"));
         if ("In clinic".equals(values.get("visit_type"))) values.put("meeting_link", null);
@@ -3301,8 +3309,9 @@ public class ClinicApi {
                     }
                 }
                 log(actor, "IMPORT_BATCH", type, null, null, importAudit(batch, namespace, csv, results.size(), 0, "committed", "passed"));
-                return Map.of("batch_id", batch, "status", "committed", "saved", results.size(), "rows", results,
-                    "credentials", credentials);
+                return Map.of("batch_id", batch, "status", "committed", "saved", results.size(),
+                    "total", plan.rows().size(), "duplicates", duplicates[0], "invalid", 0,
+                    "rows", results, "credentials", credentials);
             })));
         } catch (ResponseStatusException | DataIntegrityViolationException failure) {
             recordFailedImport(administrator, type, batch, namespace, csv, duplicates[0], "rolled_back",

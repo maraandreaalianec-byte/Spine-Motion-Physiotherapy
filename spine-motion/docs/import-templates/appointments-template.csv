@@ -1,1 +1,2 @@
 patient_id,service_id,visit_date,visit_time,status,visit_type,meeting_link,reason,patient_name,service_name,source_id
+EXAMPLE-PATIENT-001,EXAMPLE-SERVICE-001,"December 4, 2026",7:30AM,Completed,In clinic,,,,,EXAMPLE-APPOINTMENT-001

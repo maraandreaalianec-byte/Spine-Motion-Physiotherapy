@@ -1,1 +1,2 @@
 name,birth_date,sex,mobile,email,address,condition_name,consent,consent_date,source_id
+Example Patient,"December 4, 2000",Female,09170000000,,,Example condition,TRUE,"December 4, 2026",EXAMPLE-PATIENT-001

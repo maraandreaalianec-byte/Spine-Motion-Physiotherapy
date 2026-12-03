@@ -1,1 +1,2 @@
 patient_id,appointment_id,bill_date,amount,discount,discount_type,discount_source,due_date,source_id
+EXAMPLE-PATIENT-001,EXAMPLE-APPOINTMENT-001,"December 4, 2026",1500.00,,,,"December 4, 2026",EXAMPLE-BILL-001

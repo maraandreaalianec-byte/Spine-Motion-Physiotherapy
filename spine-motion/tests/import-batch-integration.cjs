@@ -178,6 +178,7 @@ async function verify() {
         assert.equal((await call(owner, '/imports/mappings?source=' + source)).length, 0);
         await commit('patients', patientCsv, [], 'stale-revision', 409);
         const patients = await importFile('patients', patientCsv);
+        assert.ok((await call(owner, '/imports/sources')).includes(source));
         assert.equal(patients.credentials.length, 2);
         assert.notEqual(patients.credentials[0].temporaryPassword, patients.credentials[1].temporaryPassword);
         const imported = (await call(owner, '/records/patients')).find(row => String(row.id) === batchIds['001']);
@@ -202,6 +203,7 @@ async function verify() {
         assert.equal(String((await call(patientSession, '/me')).patient_id), batchIds['001']);
         await call(patientSession, '/imports/patients/validate', 'POST', batchBody(patientCsv, []), 403);
         await call(patientSession, '/imports/mappings?source=' + source, 'GET', undefined, 403);
+        await call(patientSession, '/imports/sources', 'GET', undefined, 403);
         const staffAccount = await call(owner, '/records/users', 'POST', { name: 'QA Import Staff ' + tag, username: 'qa-import-staff-' + tag, role: 'STAFF' });
         await call(staff, '/login', 'POST', auth('qa-import-staff-' + tag, staffAccount.temporaryPassword));
         await call(staff, '/activation', 'POST', { password: nextPassword, confirmPassword: nextPassword });
@@ -229,6 +231,14 @@ async function verify() {
 
         const appt = (action, text, mode, mappings = [], revision, expected = 200) =>
             call(owner, '/imports/appointments/' + action, 'POST', { ...batchBody(text, mappings, revision), reference_mode: mode }, expected);
+        await importFile('services', 'name,rate,description,source_id\nQA Imported Service ' + tag + ',650,,201');
+        const mappedExternalIds = await appt('validate',
+            'patient_id,service_id,visit_date,visit_time,status,visit_type,source_id\n001,201,2023-02-01,08:00,Completed,In clinic,auto-mapped',
+            'external');
+        assert.equal(mappedExternalIds.ready, true, JSON.stringify(mappedExternalIds.rows[0].issues));
+        assert.deepEqual(mappedExternalIds.rows[0].references.map(reference => reference.id),
+            [String(batchIds['001']), String(batchIds['201'])]);
+
         const namesHeader = 'patient_name,service_name,visit_date,visit_time,status,visit_type,meeting_link,reason,source_id\n';
         const nameAppointment = namesHeader + `" iÑIgO,   éRICA ${tag} ", qa   Therapy ${tag},2023-01-02,07:06,Completed,In clinic,,,by-name`;
         const byName = await appt('validate', nameAppointment, 'external');
