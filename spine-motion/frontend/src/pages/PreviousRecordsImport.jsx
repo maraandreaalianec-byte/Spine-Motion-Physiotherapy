@@ -89,6 +89,7 @@ export default function PreviousRecordsImport() {
     const [referenceList, setReferenceList] = useState('patients');
     const [filter, setFilter] = useState('all');
     const [file, setFile] = useState(null);
+    const [fileStatus, setFileStatus] = useState('');
     const [parsed, setParsed] = useState([]);
     const [fileError, setFileError] = useState('');
     const [mappings, setMappings] = useState({});
@@ -104,12 +105,13 @@ export default function PreviousRecordsImport() {
     const columns = data[schemaPath]?.[type] || [];
     const committed = result?.status === 'committed';
     const validSource = /^[a-z0-9][a-z0-9_-]{0,63}$/.test(source);
-    const canValidate = file && parsed.length > 0 && !fileError && validSource && !busy;
+    const canValidate = file && fileStatus === 'ready' && parsed.length > 0 && !fileError && validSource && !busy;
     const currentType = title[type] || modules[type].title;
 
     function resetFile() {
         readId.current++;
         setFile(null);
+        setFileStatus('');
         setParsed([]);
         setFileError('');
         setReport(null);
@@ -123,6 +125,7 @@ export default function PreviousRecordsImport() {
     async function chooseFile(selected) {
         const id = ++readId.current;
         setFile(selected);
+        setFileStatus('reading');
         setParsed([]);
         setFileError('');
         setReport(null);
@@ -139,9 +142,15 @@ export default function PreviousRecordsImport() {
             catch { throw new Error('Save the spreadsheet as a UTF-8 CSV and try again.'); }
             const rows = parseRecordCsv(csv, columns).map(row => ({ ...row, problems: previewRecordIssues(row, columns) }));
             if (!rows.length) throw new Error('The CSV has no record rows.');
-            if (id === readId.current) setParsed(rows);
+            if (id === readId.current) {
+                setParsed(rows);
+                setFileStatus('ready');
+            }
         } catch (failure) {
-            if (id === readId.current) setFileError(failure.message);
+            if (id === readId.current) {
+                setFileStatus('error');
+                setFileError(failure.message);
+            }
         }
     }
 
@@ -294,11 +303,16 @@ export default function PreviousRecordsImport() {
                 <input key={revision} type="file" accept=".csv,text/csv" disabled={Boolean(busy) || !columns.length}
                     onChange={event => event.target.files[0] && chooseFile(event.target.files[0])}/>
             </label>
+            {!file && <p className="muted" role="status">Select a CSV file to begin.</p>}
+            {fileStatus === 'reading' && <p className="muted" role="status">Reading CSV file...</p>}
+            {fileStatus === 'ready' && <p className="notice" role="status">CSV file attached successfully.</p>}
             {file && <div className="toolbar">
-                <span><strong>{file.name}</strong> · {file.size.toLocaleString()} bytes · {currentType} · {parsed.length} rows · {committed ? 'Saved' : result ? 'Rolled back' : report ? 'Validated' : 'Awaiting validation'}</span>
+                <span><strong>{file.name}</strong> · {file.size.toLocaleString()} bytes · {currentType} · {parsed.length} rows · {committed ? 'Saved' : result ? 'Rolled back' : report ? 'Validated' : fileStatus === 'ready' ? 'Ready for validation' : fileStatus === 'reading' ? 'Reading file' : 'Not ready'}</span>
                 <button className="btn outline" type="button" disabled={Boolean(busy)} onClick={resetFile}>Remove File</button>
             </div>}
             {(fileError || error) && <p className="error" role="alert">{fileError || error}</p>}
+            {busy === 'validate' && <p className="muted" role="status">Validating records...</p>}
+            {busy === 'commit' && <p className="muted" role="status">Importing records. Please do not close this window.</p>}
             <div className="actions">
                 <button className="btn outline" type="button" disabled={!canValidate || committed} onClick={() => run('validate')}>
                     {busy === 'validate' ? 'Validating…' : 'Validate CSV'}

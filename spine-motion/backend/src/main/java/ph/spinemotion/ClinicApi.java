@@ -4075,7 +4075,7 @@ public class ClinicApi {
 
         @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
         public ResponseEntity<?> fileTooLarge() {
-            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(Map.of("message", "Choose a supported file up to 5 MB."));
+            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(Map.of("message", "Choose a supported CSV file no larger than 2 MB."));
         }
 
         @ExceptionHandler({org.springframework.dao.DataAccessException.class, java.sql.SQLException.class})

@@ -24,6 +24,8 @@ assert.throws(() => parseRecordCsv('name,birth_date,mobile,condition_name,consen
     modules.patients.fields), /malformed CSV quote/);
 assert.equal(parseRecordCsv('\uFEFFname,rate\r"Fictional ""Service"", A",100', modules.services.fields)[0].values.name,
     'Fictional "Service", A');
+assert.equal(parseRecordCsv('\uFEFFname,rate\r\n"Fictional ""Excel"", Service",125\r\n\r\n', modules.services.fields)[0].values.name,
+    'Fictional "Excel", Service');
 assert.throws(() => parseRecordCsv('name,rate\n' + 'Example,20\n'.repeat(1001), modules.services.fields), /at most 1,000/);
 
 const expense = parseRecordCsv('category_id,payee,amount,transaction_date\n0007,Sample,20.001,2024-10-22', modules.expenses.fields)[0];
