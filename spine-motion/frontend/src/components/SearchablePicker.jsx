@@ -2,7 +2,7 @@ import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 
 export default function SearchablePicker({
     label, placeholder, value, selectedLabel, items, search, empty, noMatches,
-    helper, disabled, readOnly, allowNone, trailingOption, onSelect, className = '', loading, loadingMessage = 'Loading choices…', error, required, onOpen, validationError, hideLabel, optionAccessory,
+    helper, disabled, readOnly, allowNone, trailingOption, onSelect, className = '', loading, loadingMessage = 'Loading choices…', error, required, onOpen, onQueryChange, validationError, hideLabel, optionAccessory,
 }) {
     const id = useId();
     const input = useRef(null);
@@ -111,6 +111,7 @@ export default function SearchablePicker({
             onBlur={() => { setOpen(false); setActive(-1); }}
             onChange={event => {
                 setQuery(event.target.value);
+                onQueryChange?.(event.target.value);
                 setActive(-1);
                 setOpen(true);
             }} onKeyDown={onKeyDown}/>

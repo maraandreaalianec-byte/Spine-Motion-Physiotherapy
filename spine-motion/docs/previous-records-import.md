@@ -5,7 +5,7 @@ Supply each required column once. Values in optional columns may be blank unless
 | Record type | Required columns | Optional columns |
 | --- | --- | --- |
 | Patient Records | `name,birth_date,mobile,condition_name,consent,consent_date` | `sex,email,address,source_id` |
-| Appointment Calendar | `patient_id,service_id,visit_date,visit_time,status,visit_type` | `meeting_link,reason,source_id` |
+| Appointment Calendar | `visit_date,visit_time,status,visit_type` and one ID or name per patient and service | `patient_id,patient_name,service_id,service_name,meeting_link,reason,source_id` |
 | Treatment Session Notes | `patient_id,appointment_id,session_date,diagnosis,subjective,objective,assessment,plan` | `program_id,source_id` |
 | Billing and Payments | `patient_id,appointment_id,bill_date,amount,due_date` | `discount,discount_type,discount_source,source_id` |
 | Payment History | `bill_id,amount,payment_date,method` | `reference_no,patient_id,source_id` |
@@ -27,7 +27,7 @@ The downloadable templates use these headers in the same record order as the tab
 
 ```csv
 name,birth_date,sex,mobile,email,address,condition_name,consent,consent_date,source_id
-patient_id,service_id,visit_date,visit_time,status,visit_type,meeting_link,reason,source_id
+patient_id,service_id,visit_date,visit_time,status,visit_type,meeting_link,reason,patient_name,service_name,source_id
 patient_id,appointment_id,session_date,diagnosis,subjective,objective,assessment,plan,program_id,source_id
 patient_id,appointment_id,bill_date,amount,discount,discount_type,discount_source,due_date,source_id
 bill_id,amount,payment_date,method,reference_no,patient_id,source_id
@@ -56,6 +56,16 @@ Choose one source name, such as `clinic-history-2024`, and keep it for all six f
 4. In Payment History, refer to `30001` in `bill_id`. Include `patient_id` if known. In Expenses, map each external `category_id` such as `401` to the category listed in the source.
 5. Validate each file, review every proposed mapping and any warnings, then confirm that file. Use **Export ID Mappings** to download the saved associations and actual clinic IDs.
 
-Existing mappings resolve automatically for the same source and record type. A number in a reference column is always treated as an external key, including when it happens to match a clinic ID. Parent records need a `source_id` when subsequent files refer to their external keys. Optional identifiers on independent rows can be left blank.
+Existing mappings resolve automatically for the same source and record type. Use **External IDs from this source** for values from the historical system, including numeric values. Use **Current clinic database IDs** only when the appointment IDs were taken from the clinic. The selection applies to both appointment ID columns. Other import types continue to use external references. Parent records need a `source_id` when subsequent files refer to their external keys.
+
+Appointment CSVs can also use this name-only header. Names match registered records exactly after case and spacing are normalized. Enter an ID alongside a name to disambiguate duplicate names. When both fields are present, the resulting record must match both. Archived patients are unavailable. Historical inactive services remain eligible under the existing appointment rules.
+
+```csv
+patient_name,service_name,visit_date,visit_time,status,visit_type,meeting_link,reason,source_id
+```
+
+Use **Requires mapping** after validation to locate missing or ambiguous references. Choose a record in the searchable list and review the revalidated row. Use **Apply this choice to all rows with the same original reference** only when the rows refer to the same person or service. A shared external ID mapping is saved with a successful batch. Individual row choices and name choices do not become persistent source mappings. All rows must pass before any row is imported.
+
+Owners can download current patient, service, appointment, bill, and expense-category reference lists from the import page. The files contain a clinic ID and a short identifying label. Keep them private. The checked-in templates contain headers only.
 
 The browser workflow uses the multipart validate and commit endpoints. The existing single-record JSON API remains available for callers that already supply verified clinic IDs. Its historical billing `amount` is the net bill amount.

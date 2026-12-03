@@ -1,6 +1,10 @@
 export const importFileLimit = 2 * 1024 * 1024;
 const importRowLimit = 1000;
 
+function referenceAlternatives(fields) {
+    return fields.filter(field => field.type === 'refName').map(field => [field.key.replace(/_name$/, '_id'), field.key]);
+}
+
 export function parseRecordCsv(text, fields) {
     if (text.includes('\0')) throw new Error('The CSV contains an invalid null character.');
     text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
@@ -48,6 +52,9 @@ export function parseRecordCsv(text, fields) {
     }
     const missing = fields.filter(field => field.required && !keys.includes(field.key));
     if (missing.length) throw new Error('Missing columns: ' + missing.map(field => field.key).join(', '));
+    for (const group of referenceAlternatives(fields)) {
+        if (!group.some(key => keys.includes(key))) throw new Error(`Include ${group.join(' or ')}.`);
+    }
     return parsed.slice(header + 1).filter(row => row.columns.some(column => column.trim())).map(row => ({
         line: row.line,
         mismatch: row.columns.length !== keys.length,
@@ -79,5 +86,16 @@ export function previewRecordIssues(row, fields) {
         }[field.type];
         if (invalid?.()) errors.push('Check ' + field.label + '.');
     }
+    for (const group of referenceAlternatives(fields)) {
+        if (!group.some(key => row.values[key])) errors.push(`Provide ${group.join(' or ')}, or select a record after validation.`);
+    }
     return errors;
+}
+
+export function importRowStatus(row) {
+    if (!row) return 'pending';
+    if (row.ready) return 'ready';
+    if (row.issues.some(issue => issue.kind === 'duplicate')) return 'duplicate';
+    if (row.issues.some(issue => issue.kind === 'error')) return 'invalid';
+    return 'mapping';
 }

@@ -1,21 +1,32 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Heading, Modal, useData } from '../components/Common';
+import SearchablePicker from '../components/SearchablePicker';
 import { api } from '../services/api';
 import modules from '../services/modules.json';
-import { importFileLimit, parseRecordCsv, previewRecordIssues } from '../services/recordImport';
+import { appointmentDateValue, appointmentTimeValue, formatAppointmentDate, formatAppointmentTime } from '../services/appointmentDisplay';
+import { importFileLimit, importRowStatus, parseRecordCsv, previewRecordIssues } from '../services/recordImport';
 
 const schemaPath = '/imports/schema';
 const types = ['patients', 'appointments', 'notes', 'bills', 'payments', 'expenses', 'services', 'categories', 'income'];
 const title = { appointments: 'Appointment Calendar', bills: 'Billing and Payments', payments: 'Payment History' };
 const prerequisites = {
-    appointments: 'Map each patient and service. Prepare Services and Rates before importing appointments.',
+    appointments: 'Use registered patient and service names for automatic matching, or supply IDs. Resolve missing or ambiguous references before importing.',
     notes: 'Map the patient and their appointment. Notes are saved as private drafts for clinical review.',
     bills: 'Map the patient and their completed appointment. Amount is the original charge before discount.',
     payments: 'Map each bill. Review its patient, visit, and bill date before confirming.',
     expenses: 'Map each expense category. Receipt filenames are kept as references to separately handled files.',
 };
 const issueNames = { error: 'Error', duplicate: 'Duplicate', reference: 'Unresolved reference', warning: 'Warning' };
-const refKey = ({ type, external }) => JSON.stringify([type, external]);
+const refKey = ({ type, external, column, line }) => JSON.stringify([type, external, column ?? null, line ?? null]);
+const rowStates = { all: 'All records', ready: 'Ready to import', mapping: 'Requires mapping', invalid: 'Invalid', duplicate: 'Duplicate' };
+const referenceLists = { patients: 'Patients', services: 'Services', appointments: 'Appointments', bills: 'Bills', categories: 'Expense categories' };
+const sameReference = (left, right) => left.type === right.type && left.column === right.column && left.external === right.external;
+
+function previewValue(key, value) {
+    if (key === 'visit_time' && appointmentTimeValue(value)) return formatAppointmentTime(value);
+    if (key === 'visit_date' && appointmentDateValue(value) === value) return formatAppointmentDate(value);
+    return value;
+}
 
 function download(name, content, type) {
     const url = URL.createObjectURL(new Blob([content], { type }));
@@ -33,37 +44,38 @@ function csvCell(value) {
 }
 
 function ReferenceChoice({ reference, close, select }) {
-    const [query, setQuery] = useState('');
-    const [choices, setChoices] = useState([]);
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
-    async function search(event) {
-        event.preventDefault();
-        setBusy(true);
-        setError('');
-        try {
-            setChoices(await api('/imports/reference-options/' + reference.type + '?' + new URLSearchParams({ q: query })));
-        } catch (err) {
-            setError(err.message);
-        } finally {
-            setBusy(false);
-        }
-    }
+    const [query, setQuery] = useState(reference.search || '');
+    const [result, setResult] = useState(null);
+    const [reuse, setReuse] = useState(false);
+    const label = 'Search ' + (referenceLists[reference.type] || modules[reference.type]?.title || reference.type).toLowerCase();
+    useEffect(() => {
+        const controller = new AbortController();
+        const timer = setTimeout(async () => {
+            try {
+                const choices = await api('/imports/reference-options/' + reference.type + '?' + new URLSearchParams({ q: query }),
+                    { signal: controller.signal });
+                if (!controller.signal.aborted) setResult({ query, choices });
+            } catch (failure) {
+                if (!controller.signal.aborted) setResult({ query, error: failure.message });
+            }
+        }, 180);
+        return () => { clearTimeout(timer); controller.abort(); };
+    }, [query, reference.type]);
+    const current = result?.query === query ? result : null;
+    const choices = current?.choices || [];
     return <Modal title="Map Database Reference" close={close}>
         <div className="stack">
-            <p>External {reference.column} <strong>{reference.external}</strong></p>
-            <form className="toolbar" onSubmit={search}>
-                <label className="field">Search {modules[reference.type]?.title?.toLowerCase() || reference.type}
-                    <input value={query} onChange={event => setQuery(event.target.value)} maxLength={255}
-                        placeholder="Name, date, or clinic ID"/>
-                </label>
-                <button className="btn outline" disabled={busy}>{busy ? 'Searching…' : 'Search'}</button>
-            </form>
-            {error && <p className="error" role="alert">{error}</p>}
-            <ul className="import-reference-results">{choices.map(choice => <li key={choice.id}>
-                <span><strong>#{choice.id}</strong> {choice.label}</span>
-                <button type="button" className="btn outline" onClick={() => select(choice)}>Use #{choice.id}</button>
-            </li>)}</ul>
+            <p>Row {reference.line} · {reference.column} · <strong>{reference.external || 'Missing reference'}</strong></p>
+            {reference.appointment && reference.external && <label className="import-mapping-reuse">
+                <input type="checkbox" checked={reuse} onChange={event => setReuse(event.target.checked)}/>
+                Apply this choice to all rows with the same original reference
+            </label>}
+            <SearchablePicker label={label} placeholder="Name, date, or clinic ID" value="" selectedLabel=""
+                items={choices.map(choice => ({ id: choice.id, name: `#${choice.id} ${choice.label}` }))}
+                search={items => items} empty="No eligible records match this search." loading={!current}
+                error={current?.error} onQueryChange={value => setQuery(value.slice(0, 255))}
+                onSelect={id => select(choices.find(choice => String(choice.id) === id), reuse)}/>
+            {current?.error && <p className="error" role="alert">Could not load reference options. {current.error} Try searching again.</p>}
             <div className="formactions"><button type="button" className="btn outline" onClick={close}>Cancel</button></div>
         </div>
     </Modal>;
@@ -73,6 +85,9 @@ export default function PreviousRecordsImport() {
     const { data, error: schemaError, loading, refresh } = useData([schemaPath]);
     const [type, setType] = useState('patients');
     const [source, setSource] = useState('');
+    const [referenceMode, setReferenceMode] = useState('external');
+    const [referenceList, setReferenceList] = useState('patients');
+    const [filter, setFilter] = useState('all');
     const [file, setFile] = useState(null);
     const [parsed, setParsed] = useState([]);
     const [fileError, setFileError] = useState('');
@@ -100,6 +115,8 @@ export default function PreviousRecordsImport() {
         setReport(null);
         setResult(null);
         setError('');
+        setMappings({});
+        setFilter('all');
         setRevision(value => value + 1);
     }
 
@@ -111,6 +128,8 @@ export default function PreviousRecordsImport() {
         setReport(null);
         setResult(null);
         setError('');
+        setMappings({});
+        setFilter('all');
         try {
             if (!selected.name.toLowerCase().endsWith('.csv')) throw new Error('Choose a .csv file.');
             if (!selected.size || selected.size > importFileLimit) throw new Error('Choose a nonempty CSV no larger than 2 MB.');
@@ -126,7 +145,7 @@ export default function PreviousRecordsImport() {
         }
     }
 
-    async function run(action) {
+    async function run(action, selections = mappings) {
         if (inFlight.current || (action === 'commit' && !report?.ready)) return;
         inFlight.current = true;
         setBusy(action);
@@ -134,7 +153,8 @@ export default function PreviousRecordsImport() {
         const body = new FormData();
         body.set('file', file);
         body.set('source', source);
-        body.set('mappings', JSON.stringify(Object.values(mappings).map(({ type, external, id }) => ({ type, external, id }))));
+        if (type === 'appointments') body.set('reference_mode', referenceMode);
+        body.set('mappings', JSON.stringify(Object.values(selections).map(({ type, external, id, column, line }) => ({ type, external, id, column, line }))));
         if (action === 'commit') body.set('revision', report.revision);
         try {
             const response = await api('/imports/' + type + '/' + action, { method: 'POST', body });
@@ -149,8 +169,13 @@ export default function PreviousRecordsImport() {
         } catch (failure) {
             setReport(null);
             if (action === 'commit' && failure.details?.status === 'rolled_back') setResult(failure.details);
-            setError(failure.details?.status === 'unconfirmed'
-                ? `Batch ${failure.details.batch_id}. ${failure.message}` : failure.message);
+            if (failure.details?.status === 'unconfirmed') {
+                setError(`Batch ${failure.details.batch_id}. ${failure.message}`);
+            } else if (action === 'validate' && (!failure.status || failure.status >= 500)) {
+                setError(`Server validation was unavailable. ${failure.message} Try again when the backend is reachable.`);
+            } else {
+                setError(failure.message);
+            }
         } finally {
             inFlight.current = false;
             setBusy('');
@@ -158,11 +183,31 @@ export default function PreviousRecordsImport() {
         }
     }
 
-    function mapReference(choice) {
-        const key = refKey(reference);
-        setMappings(previous => ({ ...previous, [key]: { ...reference, id: choice.id, label: choice.label } }));
+    function mapReference(choice, reuse) {
+        if (!choice) return;
+        const { type, external, column, line, appointment } = reference;
+        const selection = { type, external, id: choice.id, label: choice.label,
+            column: appointment ? column : undefined, line: appointment && !reuse ? line : undefined };
+        const next = { ...mappings };
+        if (appointment && reuse) {
+            for (const [key, existing] of Object.entries(next)) {
+                if (sameReference(existing, selection)) delete next[key];
+            }
+        }
+        next[refKey(selection)] = selection;
+        setMappings(next);
         setReference(null);
         setReport(null);
+        if (canValidate) run('validate', next);
+    }
+
+    async function exportReferenceList() {
+        setError('');
+        try {
+            const records = await api('/imports/reference-list/' + referenceList);
+            download(referenceList + '-reference-list.csv', '\uFEFF' + [['id', 'label'], ...records.map(row => [row.id, row.label])]
+                .map(record => record.map(csvCell).join(',')).join('\r\n') + '\r\n', 'text/csv;charset=utf-8');
+        } catch (failure) { setError(`Could not export the reference list. ${failure.message}`); }
     }
 
     async function exportMappings() {
@@ -183,6 +228,8 @@ export default function PreviousRecordsImport() {
     }
 
     const byLine = new Map((report?.rows || []).map(row => [row.line, row]));
+    const displayedRows = report && filter !== 'all'
+        ? parsed.filter(row => importRowStatus(byLine.get(row.line)) === filter) : parsed;
     return <>
         <Heading title="Previous records import" description="Validate and map historical CSV records before saving."/>
         <section className="card stack">
@@ -192,7 +239,7 @@ export default function PreviousRecordsImport() {
                 <label className="field">Record type
                     <select value={type} disabled={Boolean(busy) || loading} onChange={event => {
                         setType(event.target.value);
-                        setMappings({});
+                        setReferenceMode('external');
                         resetFile();
                     }}>
                         {types.map(value => <option key={value} value={value}>{title[value] || modules[value].title}</option>)}
@@ -202,6 +249,7 @@ export default function PreviousRecordsImport() {
                     <input value={source} maxLength={64} disabled={Boolean(busy)} placeholder="e.g. clinic-archive-2024"
                         onChange={event => {
                             setSource(event.target.value);
+                            setReferenceMode('external');
                             setMappings({});
                             setReport(null);
                             setResult(null);
@@ -211,6 +259,18 @@ export default function PreviousRecordsImport() {
             </div>
             {prerequisites[type] && <p className="muted">{prerequisites[type]}</p>}
             {columns.length > 0 && <>
+                {type === 'appointments' && <label className="field">Appointment ID values
+                    <select value={referenceMode} disabled={Boolean(busy) || committed} onChange={event => {
+                        setReferenceMode(event.target.value);
+                        setMappings({});
+                        setReport(null);
+                        setFilter('all');
+                    }}>
+                        <option value="external">External IDs from this source</option>
+                        <option value="clinic">Current clinic database IDs</option>
+                    </select>
+                    <small className="muted">For each row, supply patient_id or patient_name and service_id or service_name. If you supply both, they must agree.</small>
+                </label>}
                 <div>
                     <p><strong>Required columns</strong> {columns.filter(column => column.required).map(column => column.key).join(', ')}</p>
                     <p><strong>Optional columns</strong> {columns.filter(column => !column.required).map(column => column.key).join(', ') || 'None'}</p>
@@ -220,6 +280,14 @@ export default function PreviousRecordsImport() {
                     <button className="btn outline" type="button" onClick={() => download(type + '-template.csv',
                         '\uFEFF' + columns.map(column => column.key).join(',') + '\r\n', 'text/csv;charset=utf-8')}>Download CSV Template</button>
                     <button className="btn outline" type="button" disabled={!validSource || Boolean(busy)} onClick={exportMappings}>Export ID Mappings</button>
+                </div>
+                <div className="toolbar import-reference-export">
+                    <label className="field">Reference list
+                        <select value={referenceList} onChange={event => setReferenceList(event.target.value)}>
+                            {Object.entries(referenceLists).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        </select>
+                    </label>
+                    <button className="btn outline" type="button" onClick={exportReferenceList}>Download Reference List</button>
                 </div>
             </>}
             <label className="field">CSV file
@@ -238,39 +306,61 @@ export default function PreviousRecordsImport() {
                 <button className="btn" type="button" disabled={!report?.ready || Boolean(busy)} onClick={() => setConfirming(true)}>Confirm Import</button>
                 {(report || result) && <button className="btn outline" type="button" onClick={exportReport}>Download Result Report</button>}
             </div>
-            {report && <p className={report.ready ? 'notice' : 'error'} role="status">
-                {report.total} detected · {report.valid} valid · {report.warnings} with warnings · {report.invalid} invalid · {report.duplicates} duplicates · {report.unresolved} with unresolved references · {report.ready ? report.valid : 0} ready to import
-            </p>}
+            {report && <div className="import-validation" role="status">
+                <ul className="import-counts" aria-label="Validation summary">
+                    <li>{report.total} CSV records</li><li>{report.valid} valid</li>
+                    <li>{report.rows.filter(row => importRowStatus(row) === 'mapping').length} with unresolved references</li>
+                    <li>{report.duplicates} duplicates</li>
+                    <li>{report.warnings} with warnings</li>
+                    <li>{report.rows.filter(row => importRowStatus(row) === 'invalid').length} invalid</li>
+                    <li>{report.ready ? report.valid : 0} ready to import</li>
+                </ul>
+                {!report.ready && <p>Resolve all blocking rows before importing this batch.</p>}
+            </div>}
             {result && <p className={committed ? 'notice' : 'muted'} role="status">{result.saved} {result.saved === 1 ? 'record' : 'records'} saved. Batch {result.batch_id}.</p>}
             {result?.credentials?.length > 0 && <details className="notice">
                 <summary>Temporary patient credentials</summary>
                 <p>Share each password privately. It will be shown for this result only. Each patient must change it on first sign-in.</p>
                 <ul>{result.credentials.map(item => <li key={item.line}>Row {item.line} · <strong>{item.username}</strong> · <code>{item.temporaryPassword}</code></li>)}</ul>
             </details>}
-            {parsed.length > 0 && <div className="tablewrap">
+            {report && <label className="field import-filter">Filter validation results
+                <select value={filter} onChange={event => setFilter(event.target.value)}>
+                    {Object.entries(rowStates).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+                </select>
+            </label>}
+            {parsed.length > 0 && <div className="tablewrap import-tablewrap" tabIndex={0} aria-label="CSV preview">
                 <table className="import-preview">
                     <thead><tr><th>CSV row</th><th>Values</th><th>Validation</th><th>Database references</th></tr></thead>
-                    <tbody>{parsed.map(row => {
+                    <tbody>{displayedRows.map(row => {
                         const validated = byLine.get(row.line);
-                        const refs = columns.filter(column => column.type === 'ref' && row.values[column.key]).map(column => {
+                        const state = importRowStatus(validated);
+                        const refs = validated?.references || columns.filter(column => column.type === 'ref' && row.values[column.key]).map(column => {
                             const candidate = { column: column.key, type: column.ref, external: row.values[column.key] };
-                            return validated?.references.find(ref => ref.column === column.key) || { ...candidate, ...mappings[refKey(candidate)] };
+                            const mapping = mappings[refKey({ type: candidate.type, external: candidate.external })];
+                            return { ...candidate, id: mapping?.id, label: mapping?.label };
                         });
                         return <tr key={row.line}>
                             <th scope="row">{row.line}</th>
                             <td><dl>{Object.entries(row.values).filter(([, value]) => value).map(([key, value]) =>
-                                <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></td>
-                            <td>{validated ? (validated.ready ? 'Valid' : 'Blocked') : committed ? 'Saved' : row.mismatch ? 'Wrong number of columns' : 'Awaiting validation'}
-                                {!validated && !committed && row.problems.map((problem, i) => <p className="error" key={i}>{problem}</p>)}
-                                {validated?.issues.map((issue, i) => <p key={i} className={issue.kind === 'warning' ? 'muted' : 'error'}>{issueNames[issue.kind]} · {issue.message}</p>)}</td>
+                                <div key={key}><dt>{key}</dt><dd>{previewValue(key, value)}</dd></div>)}</dl></td>
+                            <td>{validated ? (state === 'ready' ? 'Valid' : rowStates[state]) : committed ? 'Saved' : row.mismatch ? 'Wrong number of columns' : 'Awaiting validation'}
+                                {!validated && !committed && row.problems.length > 0 && <ul className="import-issues">
+                                    {row.problems.map((problem, i) => <li className="import-issue-error" key={i}>{problem}</li>)}
+                                </ul>}
+                                {validated?.issues.length > 0 && <ul className="import-issues">
+                                    {validated.issues.map((issue, i) => <li key={i} className={issue.kind === 'warning' ? 'muted' : 'import-issue-error'}>
+                                        {issue.kind === 'warning' ? 'Warning · ' : ''}{issue.message}</li>)}
+                                </ul>}</td>
                             <td>{refs.map(ref => <div className="import-preview-reference" key={ref.column}>
-                                <strong>{ref.column}</strong> {ref.external}
-                                {ref.id ? <span> → #{ref.id} {ref.label}</span> : <span className="muted"> · Unmapped</span>}
-                                {!committed && <button type="button" className="btn outline" disabled={Boolean(busy)}
-                                    onClick={() => setReference(ref)}>{ref.id ? 'Review Mapping' : 'Map Reference'}</button>}
+                                <strong>{ref.column}</strong> {ref.external || 'Missing'}
+                                {ref.id ? <span> → #{ref.id} {ref.label}</span> : <span className="muted"> · {validated ? 'Unmapped' : 'Awaiting validation'}</span>}
+                                {validated && !committed && ref.canMap !== 'false' && (!ref.id || type !== 'appointments') &&
+                                    <button type="button" className="btn outline" disabled={Boolean(busy)}
+                                        onClick={() => setReference({ ...ref, line: row.line, appointment: type === 'appointments' })}>
+                                        {ref.id ? 'Review Mapping' : 'Map Reference'}</button>}
                             </div>)}</td>
                         </tr>;
-                    })}</tbody>
+                    })}{!displayedRows.length && <tr><td colSpan={4}>No rows match this filter.</td></tr>}</tbody>
                 </table>
             </div>}
         </section>

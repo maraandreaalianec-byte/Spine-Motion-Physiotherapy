@@ -2629,7 +2629,12 @@ public class ClinicApi {
             String key = String.valueOf(copy.get("key"));
             if (("notes".equals(type) && "appointment_id".equals(key))
                 || ("bills".equals(type) && Set.of("patient_id", "amount").contains(key))) copy.put("required", true);
+            if ("appointments".equals(type) && Set.of("patient_id", "service_id").contains(key)) copy.put("required", false);
             result.add(copy);
+        }
+        if ("appointments".equals(type)) {
+            result.add(Map.of("key", "patient_name", "label", "Patient name", "type", "refName", "ref", "patients"));
+            result.add(Map.of("key", "service_name", "label", "Service name", "type", "refName", "ref", "services"));
         }
         if ("payments".equals(type)) result.add(Map.of("key", "patient_id", "label", "Patient", "type", "ref", "ref", "patients"));
         if ("notes".equals(type)) result.add(Map.of("key", "program_id", "label", "Exercise program", "type", "ref", "ref", "programs"));
@@ -2648,8 +2653,10 @@ public class ClinicApi {
         return key;
     }
 
-    private record ImportKey(String type, String external) {}
-    private record ImportMapping(String type, String external, String id) {}
+    private record ImportKey(String type, String external, @Nullable String column, @Nullable Integer line) {
+        ImportKey(String type, String external) { this(type, external, null, null); }
+    }
+    private record ImportMapping(String type, String external, String id, @Nullable String column, @Nullable Integer line) {}
     private record ImportIssue(String kind, String message) {}
     private record ImportRow(int line, String external, Map<String, Object> values, String fingerprint,
         List<Map<String, String>> references, List<ImportIssue> issues) {
@@ -2674,19 +2681,21 @@ public class ClinicApi {
     private String importReferenceSql(String type) {
         return switch (type) {
             case "patients" -> """
-                SELECT id,name||' · born '||birth_date::text||' · mobile ending '||right(mobile,4) AS label
+                SELECT id,name,name AS summary,concat_ws(' · ',name,'born '||birth_date::text,'mobile ending '||right(mobile,4)) AS label
                 FROM patients WHERE archived_at IS NULL
                 """;
-            case "services" -> "SELECT id,name||' · ₱'||rate::text||CASE WHEN active THEN '' ELSE ' · inactive' END AS label FROM services";
-            case "categories" -> "SELECT id,name||' · '||status AS label FROM categories";
+            case "services" -> "SELECT id,name,name AS summary,name||' · ₱'||rate::text||CASE WHEN active THEN '' ELSE ' · inactive' END AS label FROM services";
+            case "categories" -> "SELECT id,name AS summary,name||' · '||status AS label FROM categories";
             case "appointments" -> """
-                SELECT a.id,p.name||' · '||a.visit_date::text||' '||a.visit_time::text||
-                    ' · '||COALESCE(a.service_name_snapshot,s.name)||' · '||a.status AS label
+                SELECT a.id,p.name||' · '||a.visit_date||' '||to_char(a.visit_time,'FMHH12:MI AM') AS summary,
+                    p.name||' · '||a.visit_date||' '||to_char(a.visit_time,'FMHH12:MI AM')||' · '||
+                        COALESCE(a.service_name_snapshot,s.name)||' · '||a.status AS label
                 FROM appointments a JOIN patients p ON p.id=a.patient_id JOIN services s ON s.id=a.service_id
                 WHERE p.archived_at IS NULL
                 """;
             case "bills" -> """
-                SELECT b.id,p.name||' · visit '||a.visit_date::text||' '||a.visit_time::text||
+                SELECT b.id,p.name||' · billed '||b.bill_date AS summary,
+                    p.name||' · visit '||a.visit_date||' '||to_char(a.visit_time,'FMHH12:MI AM')||
                     ' · billed '||b.bill_date::text||' · ₱'||b.amount::text AS label
                 FROM bills b JOIN patients p ON p.id=b.patient_id JOIN appointments a ON a.id=b.appointment_id
                 WHERE p.archived_at IS NULL AND b.patient_id=a.patient_id AND b.amount IS NOT NULL AND b.amount>=0
@@ -2705,7 +2714,17 @@ public class ClinicApi {
         importOwner(request);
         if (q.length() > 255) throw bad("The reference search is too long.");
         return db.queryForList("SELECT id::text AS id,label FROM (" + importReferenceSql(type)
-            + ") refs WHERE strpos(lower(label),lower(?))>0 OR id::text=? ORDER BY label,id LIMIT 100", q.strip(), q.strip());
+            + ") refs WHERE strpos(lower(regexp_replace(label,'[[:space:]]+',' ','g')),lower(?))>0 OR id::text=? "
+            + "ORDER BY label,refs.id LIMIT 100", q.strip().replaceAll("(?U)\\s+", " "), q.strip());
+    }
+
+    @GetMapping("/imports/reference-list/{type}")
+    public List<Map<String, Object>> importReferenceList(@PathVariable String type, HttpServletRequest request) {
+        importOwner(request);
+        if (!Set.of("patients", "services", "appointments", "bills", "categories").contains(type)) {
+            throw bad("A reference list is unavailable for this record type.");
+        }
+        return db.queryForList("SELECT id::text AS id,summary AS label FROM (" + importReferenceSql(type) + ") refs ORDER BY summary,refs.id");
     }
 
     @GetMapping("/imports/mappings")
@@ -2731,8 +2750,28 @@ public class ClinicApi {
             if (mapping == null || mapping.type() == null || !IMPORT_REFERENCE_TYPES.contains(mapping.type())) {
                 throw bad("Unsupported import reference type.");
             }
+            String external = Objects.toString(mapping.external(), "");
+            String column = mapping.column();
+            Integer line = mapping.line();
+            if (column == null) {
+                if (line != null) throw bad("A row mapping requires a reference column.");
+                externalId(external);
+            } else {
+                String prefix = switch (mapping.type()) {
+                    case "patients" -> "patient_";
+                    case "services" -> "service_";
+                    default -> throw bad("Row mapping is only supported for appointment patients and services.");
+                };
+                if ((!column.equals(prefix + "id") && !column.equals(prefix + "name")) || (line != null && line < 2)) {
+                    throw bad("Invalid appointment reference mapping.");
+                }
+                if (!external.isEmpty() || line == null) {
+                    if (column.endsWith("_name")) importReferenceName(external);
+                    else externalId(external);
+                }
+            }
             long clinicId = id(mapping.id());
-            if (clinicId < 1 || result.putIfAbsent(new ImportKey(mapping.type(), externalId(mapping.external())), clinicId) != null) {
+            if (clinicId < 1 || result.putIfAbsent(new ImportKey(mapping.type(), external, column, line), clinicId) != null) {
                 throw bad("An external identifier has multiple mappings. Select one clinic record.");
             }
         }
@@ -2771,15 +2810,19 @@ public class ClinicApi {
             allowed.add(key);
             if (truth(column.get("required"))) required.add(key);
         }
-        return ImportCsv.read(file, allowed, required);
+        var alternatives = "appointments".equals(type)
+            ? List.of(List.of("patient_id", "patient_name"), List.of("service_id", "service_name")) : List.<List<String>>of();
+        return ImportCsv.read(file, allowed, required, alternatives);
     }
 
-    private ImportPlan planImport(String type, String source, ImportCsv.File file, Map<ImportKey, Long> submitted, Object actorId) {
+    private ImportPlan planImport(String type, String source, ImportCsv.File file, Map<ImportKey, Long> submitted, Object actorId,
+                                  boolean clinicIds) {
         var stored = new HashMap<ImportKey, Long>();
         db.queryForList("SELECT record_type,source_id,record_id FROM import_record_mappings WHERE source=?", source)
             .forEach(mapping -> stored.put(new ImportKey(mapping.get("record_type").toString(), mapping.get("source_id").toString()),
                 id(mapping.get("record_id"))));
         var resolved = new HashMap<ImportKey, Optional<Map<String, Object>>>();
+        var byName = new HashMap<ImportKey, List<Map<String, Object>>>();
         var seen = new HashMap<String, Integer>();
         var paid = new HashMap<Long, BigDecimal>();
         var rows = new ArrayList<ImportRow>();
@@ -2803,8 +2846,14 @@ public class ClinicApi {
                     issues.add(new ImportIssue("error", e.getReason()));
                 }
             }
+            if ("appointments".equals(type)) {
+                for (String entity : List.of("patient", "service")) {
+                    resolveAppointmentReference(entity, csvRow.line(), clinicIds, values, stored, submitted, resolved, byName, references, issues);
+                }
+            }
             for (var column : columns) {
                 String key = column.get("key").toString();
+                if ("appointments".equals(type) && Set.of("patient_id", "service_id", "patient_name", "service_name").contains(key)) continue;
                 Object value = values.get(key);
                 if (value == null) {
                     if (truth(column.get("required"))) issues.add(new ImportIssue("error", column.get("label") + " is required."));
@@ -2867,7 +2916,7 @@ public class ClinicApi {
             }
             rows.add(new ImportRow(csvRow.line(), external, values, fingerprint, references, issues));
         }
-        String revision = importDigest(List.of(actorId, type, source, file.name(), rows));
+        String revision = importDigest(List.of(actorId, type, source, clinicIds, file.name(), rows));
         return new ImportPlan(revision, rows);
     }
 
@@ -2885,8 +2934,7 @@ public class ClinicApi {
         } else if (chosen == null) {
             issues.add(new ImportIssue("reference", "Map the external " + column + " before importing."));
         } else {
-            var match = resolved.computeIfAbsent(key, ignored -> db.queryForList(
-                "SELECT label FROM (" + importReferenceSql(type) + ") refs WHERE id=?", chosen).stream().findFirst());
+            var match = cachedImportReference(type, chosen, resolved);
             if (match.isEmpty()) {
                 issues.add(new ImportIssue("reference", "The mapped " + column + " is missing or unavailable."));
             } else {
@@ -2894,6 +2942,141 @@ public class ClinicApi {
                 reference.put("label", match.get().get("label").toString());
                 values.put(column, chosen);
             }
+        }
+    }
+
+    private Optional<Map<String, Object>> cachedImportReference(String type, long id,
+            Map<ImportKey, Optional<Map<String, Object>>> resolved) {
+        return resolved.computeIfAbsent(new ImportKey(type, Long.toString(id)), ignored -> db.queryForList(
+            "SELECT * FROM (" + importReferenceSql(type) + ") refs WHERE id=?", id).stream().findFirst());
+    }
+
+    private String importReferenceName(String raw) {
+        if (raw.length() > 255 || raw.matches("(?s).*[\\p{Cc}\\p{Cf}&&[^\\t]].*")) {
+            throw bad("Enter a name of up to 255 characters without control characters.");
+        }
+        return normalizePatientName(raw);
+    }
+
+    private boolean useClinicIds(String type, String mode) {
+        if ("external".equals(mode)) return false;
+        if ("appointments".equals(type) && "clinic".equals(mode)) return true;
+        throw bad("Choose whether the appointment IDs are external references or current clinic IDs.");
+    }
+
+    private void resolveAppointmentReference(String entity, int line, boolean clinicIds, Map<String, Object> values,
+        Map<ImportKey, Long> stored, Map<ImportKey, Long> submitted, Map<ImportKey, Optional<Map<String, Object>>> resolved,
+        Map<ImportKey, List<Map<String, Object>>> byName, List<Map<String, String>> references, List<ImportIssue> issues) {
+        boolean patient = "patient".equals(entity);
+        String type = patient ? "patients" : "services";
+        String label = patient ? "Patient" : "Service";
+        String idColumn = entity + "_id";
+        String nameColumn = entity + "_name";
+        String identifier = Objects.toString(values.remove(idColumn), "");
+        String rawName = Objects.toString(values.remove(nameColumn), "");
+        boolean hasId = !identifier.isEmpty();
+        String column = hasId ? idColumn : nameColumn;
+        String original = hasId ? identifier : rawName;
+        var reference = new TreeMap<>(Map.of("column", column, "type", type, "external", original,
+            "search", rawName, "persist", "false"));
+        references.add(reference);
+
+        String name;
+        try {
+            if (hasId) externalId(identifier);
+            name = rawName.isEmpty() ? "" : importReferenceName(rawName);
+        } catch (ResponseStatusException invalid) {
+            reference.put("canMap", "false");
+            issues.add(new ImportIssue("error", label + ": " + invalid.getReason()));
+            return;
+        }
+
+        var externalKey = new ImportKey(type, identifier);
+        boolean externalIdMode = hasId && !clinicIds;
+        Long saved = externalIdMode ? stored.get(externalKey) : null;
+        Long shared = submitted.get(new ImportKey(type, original, column, null));
+        if (shared == null && externalIdMode) shared = submitted.get(externalKey);
+        Long rowChoice = submitted.get(new ImportKey(type, original, column, line));
+        Long manual = rowChoice == null ? shared : rowChoice;
+        if (externalIdMode && shared != null && rowChoice != null && !shared.equals(rowChoice)) {
+            issues.add(new ImportIssue("reference", "The row selection conflicts with the shared mapping for this external " + entity + " ID."));
+            return;
+        }
+        if (saved != null && manual != null && !saved.equals(manual)) {
+            issues.add(new ImportIssue("reference", "This " + entity + " identifier already has a different saved mapping."));
+            return;
+        }
+
+        Optional<Map<String, Object>> match = Optional.empty();
+        if (hasId) {
+            Long direct = clinicIds ? clinicReferenceId(identifier) : saved;
+            if (direct != null) match = cachedImportReference(type, direct, resolved);
+            if (match.isPresent() && manual != null && id(match.get().get("id")) != manual) {
+                issues.add(new ImportIssue("reference", "The " + entity + " ID and selected record conflict. Correct the CSV or choose the same record."));
+                return;
+            }
+        }
+
+        if (match.isEmpty() && manual != null) {
+            match = cachedImportReference(type, manual, resolved);
+            if (match.isEmpty()) {
+                issues.add(new ImportIssue("reference", "The selected " + entity + " is unavailable. Select an eligible record."));
+                return;
+            }
+        }
+
+        if (!hasId && !name.isEmpty()) {
+            var matches = byName.computeIfAbsent(new ImportKey(type, name.toLowerCase(Locale.ROOT)), ignored -> db.queryForList(
+                "SELECT id,name,label FROM (" + importReferenceSql(type) + ") refs "
+                + "WHERE lower(btrim(regexp_replace(name,'[[:space:]]+',' ','g')))=lower(?) ORDER BY id LIMIT 2", name));
+            if (manual == null && matches.size() == 1) match = Optional.of(matches.get(0));
+            if (manual == null && matches.size() > 1) {
+                issues.add(new ImportIssue("reference", "Multiple " + type + " match the supplied name. Select the correct " + entity + "."));
+                reference.put("ambiguous", "true");
+                return;
+            }
+            if (manual != null && !matches.isEmpty() && match.isPresent()
+                    && !name.equalsIgnoreCase(normalizePatientName(match.get().get("name").toString()))) {
+                issues.add(new ImportIssue("reference", "Select a " + entity + " that matches the supplied name."));
+                return;
+            }
+        }
+
+        if (match.isEmpty()) {
+            String nextStep = patient ? "Import or register this patient first, or select an existing patient."
+                : "Add the service under Services and Rates or select an existing service.";
+            String reason;
+            if (hasId) {
+                reason = clinicIds ? label + " ID " + identifier + " was not found among eligible clinic records."
+                    : saved != null ? "The saved " + entity + " mapping is unavailable."
+                    : label + " ID " + identifier + " is not mapped for this source.";
+            } else {
+                reason = name.isEmpty() ? label + " ID or name is required." : label + " not found.";
+            }
+            issues.add(new ImportIssue("reference", reason + " " + nextStep));
+            return;
+        }
+
+        var target = match.get();
+        if (hasId && !name.isEmpty() && !name.equalsIgnoreCase(normalizePatientName(target.get("name").toString()))) {
+            if (saved != null || clinicIds && manual == null) reference.put("canMap", "false");
+            issues.add(new ImportIssue("reference", label + " ID and name identify different records. Correct the ID or name before importing."));
+            return;
+        }
+        long chosen = id(target.get("id"));
+        reference.put("id", Long.toString(chosen));
+        reference.put("label", target.get("label").toString());
+        if (externalIdMode && (saved != null || rowChoice == null && shared != null)) reference.put("persist", "true");
+        values.put(idColumn, chosen);
+    }
+
+    private @Nullable Long clinicReferenceId(String identifier) {
+        if (!identifier.matches("[0-9]+")) return null;
+        try {
+            long id = Long.parseLong(identifier);
+            return id > 0 ? id : null;
+        } catch (NumberFormatException error) {
+            return null;
         }
     }
 
@@ -3065,19 +3248,22 @@ public class ClinicApi {
     @PostMapping(path = "/imports/{type}/validate", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Transactional(readOnly = true)
     public Map<String, Object> validateImportBatch(@PathVariable String type, @RequestParam MultipartFile file,
-        @RequestParam String source, @RequestParam(defaultValue = "[]") String mappings, HttpServletRequest request) {
+        @RequestParam String source, @RequestParam(defaultValue = "[]") String mappings,
+        @RequestParam(name = "reference_mode", defaultValue = "external") String referenceMode, HttpServletRequest request) {
         var actor = importOwner(request);
-        return planImport(type, importSource(source), batchCsv(type, file), submittedImportMappings(mappings), actor.get("id")).report();
+        return planImport(type, importSource(source), batchCsv(type, file), submittedImportMappings(mappings), actor.get("id"),
+            useClinicIds(type, referenceMode)).report();
     }
 
     @PostMapping(path = "/imports/{type}/commit", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Map<String, Object>> commitImportBatch(@PathVariable String type, @RequestParam MultipartFile file,
         @RequestParam String source, @RequestParam(defaultValue = "[]") String mappings, @RequestParam String revision,
-        HttpServletRequest request) {
+        @RequestParam(name = "reference_mode", defaultValue = "external") String referenceMode, HttpServletRequest request) {
         var administrator = importOwner(request);
         String namespace = importSource(source);
         var csv = batchCsv(type, file);
         var submitted = submittedImportMappings(mappings);
+        boolean clinicIds = useClinicIds(type, referenceMode);
         String batch = UUID.randomUUID().toString();
         var lastRow = new int[]{0};
         var duplicates = new long[]{0};
@@ -3085,7 +3271,7 @@ public class ClinicApi {
             return ResponseEntity.ok(Objects.requireNonNull(tx.execute(status -> {
                 db.queryForList("SELECT pg_advisory_xact_lock(hashtextextended('spine_motion.import.batch',0))");
                 var actor = importOwner(request);
-                var plan = planImport(type, namespace, csv, submitted, actor.get("id"));
+                var plan = planImport(type, namespace, csv, submitted, actor.get("id"), clinicIds);
                 duplicates[0] = plan.count("duplicate");
                 if (!plan.ready() || !plan.revision().equals(revision)) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "The import changed or contains rejected rows. Validate the CSV again.");
@@ -3101,7 +3287,9 @@ public class ClinicApi {
                     var saved = saveImportedRow(type, row.values(), actor);
                     long recordId = id(saved.get("id"));
                     for (var ref : row.references()) {
-                        persistImportMapping(namespace, ref.get("type"), ref.get("external"), id(ref.get("id")));
+                        if (!"false".equals(ref.get("persist"))) {
+                            persistImportMapping(namespace, ref.get("type"), ref.get("external"), id(ref.get("id")));
+                        }
                     }
                     if (!row.external().isEmpty()) persistImportMapping(namespace, type, row.external(), recordId);
                     log(actor, "IMPORT", type, recordId, null,

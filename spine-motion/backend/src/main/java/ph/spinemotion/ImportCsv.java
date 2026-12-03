@@ -19,7 +19,7 @@ final class ImportCsv {
     record File(String name, List<Row> rows) {}
     private record Line(int number, List<String> cells) {}
 
-    static File read(MultipartFile upload, Set<String> supported, Set<String> required) {
+    static File read(MultipartFile upload, Set<String> supported, Set<String> required, List<List<String>> alternatives) {
         String name = Objects.toString(upload.getOriginalFilename(), "");
         name = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1)
             .replaceAll("[\\p{Cc}\\p{Cf}]", "").strip();
@@ -36,10 +36,10 @@ final class ImportCsv {
         } catch (IOException e) {
             throw invalid("The uploaded file could not be read.");
         }
-        return new File(name, parse(text, supported, required));
+        return new File(name, parse(text, supported, required, alternatives));
     }
 
-    static List<Row> parse(String text, Set<String> supported, Set<String> required) {
+    static List<Row> parse(String text, Set<String> supported, Set<String> required, List<List<String>> alternatives) {
         if (text.startsWith("\uFEFF")) text = text.substring(1);
         if (text.indexOf('\0') >= 0) throw invalid("The CSV contains an invalid null character.");
         text = text.replace("\r\n", "\n").replace('\r', '\n');
@@ -87,6 +87,9 @@ final class ImportCsv {
         if (!supported.containsAll(headers)) throw invalid("The CSV contains an unsupported column. Use the template for this record type.");
         var missing = required.stream().filter(key -> !headers.contains(key)).sorted().toList();
         if (!missing.isEmpty()) throw invalid("Missing required columns: " + String.join(", ", missing) + ".");
+        for (var group : alternatives) {
+            if (group.stream().noneMatch(headers::contains)) throw invalid("Include " + String.join(" or ", group) + ".");
+        }
         if (lines.size() == 1) throw invalid("The CSV has no record rows.");
         return lines.subList(1, lines.size()).stream().map(record -> {
             var values = new LinkedHashMap<String, Object>();

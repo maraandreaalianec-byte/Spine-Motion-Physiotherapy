@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { parseRecordCsv, previewRecordIssues } from '../frontend/src/services/recordImport.js';
+import { importRowStatus, parseRecordCsv, previewRecordIssues } from '../frontend/src/services/recordImport.js';
 
 const modules = JSON.parse(await readFile(new URL('../frontend/src/services/modules.json', import.meta.url)));
 const patientCsv = [
@@ -32,3 +32,18 @@ assert.match(previewRecordIssues(expense, modules.expenses.fields)[0], /amount/i
 assert.throws(() => parseRecordCsv('name,name\nx,x', modules.services.fields), /column headers once/);
 assert.throws(() => parseRecordCsv('name\nx', modules.services.fields), /Missing columns: rate/);
 assert.throws(() => parseRecordCsv('name,rate,unknown\nx,1,x', modules.services.fields), /column headers once/);
+
+const appointmentFields = [
+    ...modules.appointments.fields.map(field => ['patient_id', 'service_id'].includes(field.key) ? { ...field, required: false } : field),
+    { key: 'patient_name', type: 'refName' }, { key: 'service_name', type: 'refName' },
+];
+const appointment = parseRecordCsv('patient_name,service_name,visit_date,visit_time,status,visit_type\n'
+    + ' " Fictional,  Person " , QA Therapy ,2023-07-10,07:05,Completed,In clinic', appointmentFields)[0];
+assert.equal(appointment.values.patient_name, 'Fictional,  Person');
+assert.deepEqual(previewRecordIssues(appointment, appointmentFields), []);
+assert.throws(() => parseRecordCsv('patient_name,visit_date,visit_time,status,visit_type\nPerson,2023-07-10,07:05,Completed,In clinic',
+    appointmentFields), /service_id or service_name/);
+assert.equal(importRowStatus({ ready: true, issues: [{ kind: 'warning' }] }), 'ready');
+assert.equal(importRowStatus({ ready: false, issues: [{ kind: 'reference' }] }), 'mapping');
+assert.equal(importRowStatus({ ready: false, issues: [{ kind: 'error' }] }), 'invalid');
+assert.equal(importRowStatus({ ready: false, issues: [{ kind: 'duplicate' }] }), 'duplicate');

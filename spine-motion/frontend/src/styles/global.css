@@ -1260,20 +1260,76 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     margin-top: 4px;
 }
 
-.import-reference-results {
+.import-validation {
+    background: #f2f6ec;
+    border: 1px solid #c8dabf;
+    border-radius: 8px;
+    color: #122017;
+    padding: 12px;
+}
+
+.import-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     list-style: none;
     margin: 0;
     padding: 0;
 }
 
-.import-reference-results li {
+.import-counts li {
+    color: #2f5135;
+    border: 1px solid #86b089;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+
+.import-validation p {
+    margin: 8px 0 0;
+}
+
+.import-tablewrap {
+    max-height: 34rem;
+    overflow: auto;
+    border: 1px solid #c8dabf;
+    border-radius: 8px;
+}
+
+.import-preview thead th {
+    position: sticky;
+    top: 0;
+    background: #f2f6ec;
+    color: #2f5135;
+    box-shadow: inset 0 -1px #4e8153;
+    z-index: 1;
+}
+
+.import-filter,
+.import-reference-export .field {
+    max-width: 20rem;
+}
+
+.import-reference-export {
+    align-items: end;
+}
+
+.import-issues {
+    margin: 6px 0 0;
+    padding-inline-start: 18px;
+}
+
+.import-issues li + li {
+    margin-top: 4px;
+}
+
+.import-issue-error {
+    color: var(--danger);
+}
+
+.import-mapping-reuse {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    align-items: baseline;
     gap: 8px;
-    justify-content: space-between;
-    padding: 6px 0;
-    border-bottom: 1px solid var(--border);
 }
 
 /* Tabs, Progress Bars & Rows */

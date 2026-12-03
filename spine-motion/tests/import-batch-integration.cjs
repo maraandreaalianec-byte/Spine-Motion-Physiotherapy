@@ -129,6 +129,10 @@ async function verify() {
             const mapped = (type, external) => saved.find(row => row.record_type === type && row.source_id === external).record_id;
             const patientId = mapped('patients', '001');
             assert.equal((await lookup('SELECT name FROM patients WHERE id=$1', [patientId]))[0].name, 'Iñigo, Érica ' + tag);
+            const [nameVisit] = await lookup('SELECT patient_id,visit_time::text,status FROM appointments WHERE id=$1', [mapped('appointments', 'by-name')]);
+            assert.deepEqual(nameVisit, { patient_id: patientId, visit_time: '07:06:00', status: 'Completed' });
+            const [idVisit] = await lookup('SELECT patient_id,visit_time::text,status FROM appointments WHERE id=$1', [mapped('appointments', 'by-id')]);
+            assert.deepEqual(idVisit, { patient_id: patientId, visit_time: '07:07:00', status: 'Cancelled' });
             const visitId = mapped('appointments', '20001');
             const noteId = mapped('notes', 'note');
             const billId = mapped('bills', '30001');
@@ -208,6 +212,103 @@ async function verify() {
         const service = (await call(owner, '/records/services', 'POST', { name: 'QA Therapy ' + tag, rate: '1250' })).id;
         const category = (await call(owner, '/records/categories', 'POST', { name: 'QA Expenses ' + tag })).id;
         assert.ok((await call(owner, '/imports/reference-options/services?q=' + service)).some(row => row.id === String(service)));
+        const references = await call(owner, '/imports/reference-list/patients');
+        assert.ok(references.some(row => row.id === batchIds['001'] && row.label === imported.name));
+        assert.ok(references.every(row => Object.keys(row).sort().join(',') === 'id,label'));
+        await call(patientSession, '/imports/reference-list/patients', 'GET', undefined, 403);
+        await call(staff, '/imports/reference-list/services', 'GET', undefined, 403);
+
+        const unmappedTwentyEight = csv('appointments', ...Array.from({ length: 28 }, (_, index) =>
+            `${10001 + index % 20},${201 + index % 5},2023-01-${String(index + 1).padStart(2, '0')},08:00,Completed,In clinic,,,reproduction-${index}`));
+        const beforeMapping = await validate('appointments', unmappedTwentyEight);
+        assert.equal(beforeMapping.unresolved, 28);
+        assert.equal(beforeMapping.valid, 0);
+        assert.equal(beforeMapping.warnings, 0);
+        assert.match(beforeMapping.rows[0].issues[0].message, /Patient ID 10001 is not mapped/);
+        assert.match(beforeMapping.rows[0].issues[1].message, /Service ID 201 is not mapped/);
+
+        const appt = (action, text, mode, mappings = [], revision, expected = 200) =>
+            call(owner, '/imports/appointments/' + action, 'POST', { ...batchBody(text, mappings, revision), reference_mode: mode }, expected);
+        const namesHeader = 'patient_name,service_name,visit_date,visit_time,status,visit_type,meeting_link,reason,source_id\n';
+        const nameAppointment = namesHeader + `" iÑIgO,   éRICA ${tag} ", qa   Therapy ${tag},2023-01-02,07:06,Completed,In clinic,,,by-name`;
+        const byName = await appt('validate', nameAppointment, 'external');
+        assert.ok(byName.ready, JSON.stringify(byName.rows[0].issues));
+        assert.deepEqual(byName.rows[0].references.map(ref => ref.id), [batchIds['001'], String(service)]);
+        const nameSaved = await appt('commit', nameAppointment, 'external', [], byName.revision);
+        const newVisit = nameSaved.rows[0].id;
+        assert.equal((await appt('validate', nameAppointment, 'external')).duplicates, 1);
+        assert.deepEqual((await lookup('SELECT patient_id,service_id,visit_date::text,visit_time::text,status,visit_type FROM appointments WHERE id=$1', [newVisit]))[0], {
+            patient_id: batchIds['001'], service_id: String(service), visit_date: '2023-01-02', visit_time: '07:06:00',
+            status: 'Completed', visit_type: 'In clinic',
+        });
+        assert.equal((await lookup('SELECT count(*)::int AS count FROM appointment_reminder_deliveries WHERE appointment_id=$1', [newVisit]))[0].count, 0);
+        assert.ok((await call(owner, '/records/appointments')).some(row => String(row.id) === newVisit));
+        assert.ok((await call(patientSession, '/records/appointments')).some(row => String(row.id) === newVisit));
+        const treatmentChoices = await call(owner, '/records/notes/options?patientId=' + batchIds['001']);
+        assert.ok(treatmentChoices.appointments.some(row => String(row.id) === newVisit));
+        assert.ok((await call(owner, '/records/bills/appointments')).some(row => String(row.id) === newVisit));
+
+        const clinicIdCsv = csv('appointments', `00${batchIds['001']},00${service},2023-01-03,07:07,Cancelled,Online,https://example.test/meeting,Original reason,by-id`);
+        const byId = await appt('validate', clinicIdCsv, 'clinic');
+        assert.ok(byId.ready, JSON.stringify(byId.rows[0].issues));
+        assert.equal((await appt('validate', clinicIdCsv, 'external')).unresolved, 1);
+        await appt('commit', clinicIdCsv, 'external', [], byId.revision, 409);
+        const idSaved = await appt('commit', clinicIdCsv, 'clinic', [], byId.revision);
+        assert.deepEqual((await lookup('SELECT status,visit_type,meeting_link,reason FROM appointments WHERE id=$1', [idSaved.rows[0].id]))[0], {
+            status: 'Cancelled', visit_type: 'Online', meeting_link: 'https://example.test/meeting', reason: 'Original reason',
+        });
+        const both = 'patient_id,patient_name,service_id,service_name,visit_date,visit_time,status,visit_type\n';
+        assert.match((await appt('validate', both + `${batchIds['002']},"${imported.name}",${service},QA Therapy ${tag},2023-01-05,08:00,Completed,In clinic`, 'clinic'))
+            .rows[0].issues[0].message, /ID and name identify different/);
+        assert.ok((await appt('validate', both + `${batchIds['001']},"${imported.name}",${service},QA Therapy ${tag},2023-01-05,08:00,Completed,In clinic`, 'clinic')).ready);
+        const missingIds = await appt('validate', csv('appointments', '999999,999999,2023-01-05,08:00,Completed,In clinic,,,bad-ids'), 'clinic');
+        assert.match(missingIds.rows[0].issues[0].message, /Patient ID 999999 was not found/);
+        assert.match(missingIds.rows[0].issues[1].message, /Service ID 999999 was not found/);
+        const unknownNames = namesHeader + 'Missing Person,Missing Service,2023-01-06,08:00,Completed,In clinic,,,missing-names';
+        const missing = await appt('validate', unknownNames, 'external');
+        assert.match(missing.rows[0].issues[0].message, /Patient not found/);
+        assert.match(missing.rows[0].issues[1].message, /Service not found/);
+        const rowMappings = [
+            { ...bind('patients', 'Missing Person', batchIds['001']), column: 'patient_name', line: 2 },
+            { ...bind('services', 'Missing Service', service), column: 'service_name', line: 2 },
+        ];
+        assert.ok((await appt('validate', unknownNames, 'external', rowMappings)).ready);
+        const race = await appt('validate', unknownNames, 'external', rowMappings);
+        await appt('commit', unknownNames, 'external', [], race.revision, 409);
+        const duplicateName = await lookup("INSERT INTO patients(name,birth_date,mobile,consent,consent_date) VALUES($1,'1984-01-01','09173330101',true,'2023-01-01') RETURNING id",
+            [imported.name]);
+        const ambiguousCsv = nameAppointment.replace('2023-01-02', '2023-01-07').replace('by-name', 'duplicate-name');
+        const ambiguous = await appt('validate', ambiguousCsv, 'external');
+        assert.match(ambiguous.rows[0].issues[0].message, /Multiple patients match/);
+        const choice = { ...bind('patients', `iÑIgO,   éRICA ${tag}`, duplicateName[0].id), column: 'patient_name', line: 2 };
+        const reviewed = await appt('validate', ambiguousCsv, 'external', [choice]);
+        assert.ok(reviewed.ready, JSON.stringify(reviewed.rows[0].issues));
+        assert.equal(reviewed.rows[0].references[0].id, duplicateName[0].id);
+        await db.query('UPDATE patients SET archived_at=NOW() WHERE id=$1', [duplicateName[0].id]);
+        assert.equal((await appt('validate', ambiguousCsv, 'external', [choice])).unresolved, 1);
+        assert.ok((await appt('validate', ambiguousCsv, 'external')).ready);
+
+        for (const [from, to, error] of [
+            ['2023-01-02', '2023-02-31', /date/i], ['07:06', '29:00', /time/i],
+            ['Completed', 'Unsupported status', /status/i], ['In clinic', 'Unsupported type', /type/i],
+        ]) {
+            const input = nameAppointment.replace('by-name', 'invalid-value').replace(from, to);
+            const invalid = await appt('validate', input, 'external');
+            assert.ok(invalid.rows[0].issues.some(issue => issue.kind === 'error' && error.test(issue.message)),
+                JSON.stringify(invalid.rows[0].issues));
+        }
+        const futureDay = new Date(Date.now() + 3 * 86400000);
+        const clinicIsoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' });
+        while ([0, 6].includes(new Date(clinicIsoDate.format(futureDay) + 'T00:00:00Z').getUTCDay())) {
+            futureDay.setUTCDate(futureDay.getUTCDate() + 1);
+        }
+        const futureCsv = namesHeader + `"${imported.name}",QA Therapy ${tag},${clinicIsoDate.format(futureDay)},18:30,Scheduled,In clinic,,,future-visit`;
+        const futurePlan = await appt('validate', futureCsv, 'external');
+        assert.ok(futurePlan.ready, JSON.stringify(futurePlan.rows[0].issues));
+        const futureImport = await appt('commit', futureCsv, 'external', [], futurePlan.revision);
+        const reminderChoices = await call(owner, '/reminders/patients/' + batchIds['001'] + '/appointments');
+        assert.ok(reminderChoices.appointments.some(row => String(row.id) === futureImport.rows[0].id));
+
         const visits = csv('appointments',
             '001,201,2023-03-04,08:33,Completed,In clinic,,,20001',
             '001,201,2023-03-06,16:49,Declined,Online,,,declined',

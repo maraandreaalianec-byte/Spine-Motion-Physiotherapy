@@ -12,6 +12,7 @@ async function verify() {
     const browser = await chromium.launch({ executablePath: process.env.CLINIC_TEST_CHROME, headless: true });
     try {
         const context = await browser.newContext({ baseURL: origin.origin, viewport: { width: 1280, height: 900 } });
+        await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
         const csrf = await (await context.request.get('/api/csrf')).json();
         const login = await context.request.post('/api/login', {
             headers: { 'X-CSRF-TOKEN': csrf.token },
@@ -79,18 +80,29 @@ async function verify() {
         const service = await (await context.request.post('/api/records/services', {
             headers: { 'X-CSRF-TOKEN': updatedCsrf }, data: { name: serviceName, rate: 900 },
         })).json();
+        const [clinicYear, clinicMonth] = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+        }).format(new Date()).split('-').map(Number);
+        const visitDate = new Date(Date.UTC(clinicYear, clinicMonth - 2, 11)).toISOString().slice(0, 10);
         await page.getByLabel('Record type').selectOption('appointments');
         assert.equal(await file.inputValue(), '');
         await select('patient_id,service_id,visit_date,visit_time,status,visit_type,source_id\n'
-            + 'patient-001,s-009,2023-08-11,09:30,Completed,In clinic,visit-003');
+            + `patient-001,s-009,${visitDate},09:30,Completed,In clinic,visit-003`);
         await validate.click();
         await page.getByText('1 with unresolved references', { exact: false }).waitFor();
         await page.getByRole('button', { name: 'Map Reference', exact: true }).click();
         const mapper = page.getByRole('dialog', { name: 'Map Database Reference' });
-        await mapper.getByRole('textbox').fill(serviceName);
-        await mapper.getByRole('button', { name: 'Search', exact: true }).click();
-        await mapper.getByRole('button', { name: 'Use #' + service.id }).click();
-        await validate.click();
+        await mapper.getByRole('checkbox', { name: /Apply this choice to all rows/ }).check();
+        let respond;
+        const delayed = new Promise(resolve => { respond = resolve; });
+        await page.route('**/api/imports/reference-options/services?*', route =>
+            new URL(route.request().url()).searchParams.get('q') === serviceName ? delayed.then(() => route.continue()) : route.continue());
+        const serviceSearch = mapper.getByRole('combobox', { name: 'Search services' });
+        await serviceSearch.fill(serviceName);
+        await mapper.getByText('Loading choices…', { exact: true }).waitFor();
+        assert.equal(await mapper.getByText('No eligible records match this search.').count(), 0);
+        respond();
+        await mapper.getByRole('option', { name: new RegExp(serviceName) }).click();
         await page.getByText('1 ready to import', { exact: false }).waitFor();
         await confirm.click();
         await modal.getByRole('button', { name: 'Import Records', exact: true }).click();
@@ -105,6 +117,33 @@ async function verify() {
             assert.ok(exported.mappings.some(row => row.record_type === recordType && row.source_id === external
                 && /^[1-9]\d*$/.test(row.record_id)));
         }
+
+        const referenceDownload = page.waitForEvent('download');
+        await page.getByRole('button', { name: 'Download Reference List' }).click();
+        const referenceCsv = await referenceDownload;
+        assert.equal(referenceCsv.suggestedFilename(), 'patients-reference-list.csv');
+        assert.match(await readFile(await referenceCsv.path(), 'utf8'), /"id","label"/);
+
+        await select('patient_name,service_name,visit_date,visit_time,status,visit_type\n'
+            + `"Fictional ""CSV"",   Browser Patient ${suffix}",${serviceName},2023-08-12,13:30,Completed,In clinic\n`
+            + 'Unknown Patient,Unknown Service,2023-08-12,15:30,Completed,In clinic');
+        await validate.click();
+        await page.getByText('1 with unresolved references', { exact: true }).waitFor();
+        assert.ok(await confirm.isDisabled());
+        const statusFilter = page.getByLabel('Filter validation results');
+        await statusFilter.selectOption('ready');
+        assert.equal(await page.locator('.import-preview tbody tr').count(), 1);
+        await page.getByText('1:30 PM', { exact: true }).waitFor();
+        await statusFilter.selectOption('mapping');
+        await page.getByText(/Patient not found.*Import or register/).waitFor();
+        await page.getByRole('button', { name: 'Map Reference', exact: true }).first().click();
+        await page.route('**/api/imports/reference-options/patients?*', route => route.fulfill({ status: 503,
+            contentType: 'application/json', body: JSON.stringify({ message: 'Reference lookup temporarily unavailable.' }) }));
+        await mapper.getByRole('combobox', { name: 'Search patients' }).fill('unavailable');
+        await mapper.getByRole('alert').filter({ hasText: 'Reference lookup temporarily unavailable.' }).waitFor();
+        assert.equal(await mapper.getByText('No eligible records match this search.').count(), 0);
+        await mapper.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await page.unroute('**/api/imports/reference-options/patients?*');
         await page.goto('/patients');
         const importedPatient = page.getByRole('row').filter({ hasText: patientName });
         await importedPatient.waitFor();
@@ -114,6 +153,9 @@ async function verify() {
         await page.reload();
         await importedPatient.waitFor();
         await page.goto('/appointments');
+        const calendar = page.getByRole('heading', { name: 'Appointment schedule' }).locator('../..');
+        await calendar.getByRole('button', { name: '‹', exact: true }).click();
+        await calendar.getByRole('button', { name: new RegExp(`9:30 AM.*${serviceName}.*Completed`) }).waitFor();
         await page.getByRole('button', { name: /create appointment/i }).click();
         const picker = page.getByRole('combobox', { name: /patient/i });
         await picker.fill(patientName);

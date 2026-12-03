@@ -1,1 +1,1 @@
-patient_id,service_id,visit_date,visit_time,status,visit_type,meeting_link,reason,source_id
+patient_id,service_id,visit_date,visit_time,status,visit_type,meeting_link,reason,patient_name,service_name,source_id
