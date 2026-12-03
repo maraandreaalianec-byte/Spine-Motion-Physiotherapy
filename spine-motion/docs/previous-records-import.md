@@ -16,6 +16,15 @@ Supply each required column once. Values in optional columns may be blank unless
 
 The downloadable templates use these headers in the same record order as the table.
 
+### Six ready-to-fill templates
+
+1. [Patient Records](import-templates/patients-template.csv)
+2. [Appointment Calendar](import-templates/appointments-template.csv)
+3. [Treatment Session Notes](import-templates/notes-template.csv)
+4. [Billing and Payments](import-templates/bills-template.csv)
+5. [Payment History](import-templates/payments-template.csv)
+6. [Expenses](import-templates/expenses-template.csv)
+
 ```csv
 name,birth_date,sex,mobile,email,address,condition_name,consent,consent_date,source_id
 patient_id,service_id,visit_date,visit_time,status,visit_type,meeting_link,reason,source_id
@@ -36,5 +45,17 @@ description,amount,transaction_date,source,source_id
 - Expense `receipt_name` records a source filename. Attachments are managed in Expenses. Import patient payments through Payment History so the backend creates linked income once.
 
 Use the same source namespace when importing related files. For example, import a patient with `source_id=PAT-004`, then use `PAT-004` in an appointment's `patient_id` column. Scope identifiers to their record type. Review names, dates, service labels, and bill details before creating manual mappings. A saved identifier cannot be reassigned in a later batch. If a published mapping is wrong, correct the source identifier before continuing.
+
+### Reference mapping and import order
+
+Choose one source name, such as `clinic-history-2024`, and keep it for all six files. Keep identifier columns as text when working in a spreadsheet to preserve leading zeroes.
+
+1. Add patient external identifiers such as `10001` in the Patients `source_id` column. The importer saves the generated patient ID under that key.
+2. In Appointments, refer to `10001` in `patient_id`, map an existing service for each external `service_id` such as `201`, and include the appointment's `source_id` such as `20001`.
+3. In Notes and Bills, refer to `10001` and `20001`. For an optional `program_id`, map the external key to an existing assignment for that patient. In Bills, include the bill's own `source_id` such as `30001`.
+4. In Payment History, refer to `30001` in `bill_id`. Include `patient_id` if known. In Expenses, map each external `category_id` such as `401` to the category listed in the source.
+5. Validate each file, review every proposed mapping and any warnings, then confirm that file. Use **Export ID Mappings** to download the saved associations and actual clinic IDs.
+
+Existing mappings resolve automatically for the same source and record type. A number in a reference column is always treated as an external key, including when it happens to match a clinic ID. Parent records need a `source_id` when subsequent files refer to their external keys. Optional identifiers on independent rows can be left blank.
 
 The browser workflow uses the multipart validate and commit endpoints. The existing single-record JSON API remains available for callers that already supply verified clinic IDs. Its historical billing `amount` is the net bill amount.

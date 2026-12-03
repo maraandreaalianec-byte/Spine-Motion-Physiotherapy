@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
 
 async function verify() {
     const origin = new URL(process.env.CLINIC_TEST_FRONTEND_URL);
@@ -33,9 +35,17 @@ async function verify() {
         const select = buffer => file.setInputFiles({ name: 'fictional-patients.csv', mimeType: 'text/csv', buffer: Buffer.from(buffer) });
         await page.getByLabel('Source name').fill('browser-qa-' + suffix);
         await page.getByRole('button', { name: 'Download CSV Template' }).waitFor();
-        const download = page.waitForEvent('download');
-        await page.getByRole('button', { name: 'Download CSV Template' }).click();
-        assert.equal((await download).suggestedFilename(), 'patients-template.csv');
+        for (const type of ['patients', 'appointments', 'notes', 'bills', 'payments', 'expenses']) {
+            await page.getByLabel('Record type').selectOption(type);
+            const download = page.waitForEvent('download');
+            await page.getByRole('button', { name: 'Download CSV Template' }).click();
+            const template = await download;
+            assert.equal(template.suggestedFilename(), type + '-template.csv');
+            const normalize = text => text.replace(/^\uFEFF/, '').trimEnd();
+            assert.equal(normalize(await readFile(await template.path(), 'utf8')),
+                normalize(await readFile(path.join(__dirname, '../docs/import-templates', template.suggestedFilename()), 'utf8')));
+        }
+        await page.getByLabel('Record type').selectOption('patients');
         await select(csv.replace('Fictional Rejected', 'Fiction"al Rejected'));
         await page.getByText('malformed CSV quote', { exact: false }).waitFor();
         assert.ok(await confirm.isDisabled());
@@ -43,6 +53,10 @@ async function verify() {
         await validate.click();
         await page.getByText('Privacy consent is required', { exact: false }).waitFor();
         assert.ok(await confirm.isDisabled());
+        const validationDownload = page.waitForEvent('download');
+        await page.getByRole('button', { name: 'Download Result Report' }).click();
+        const validationCsv = await readFile(await (await validationDownload).path(), 'utf8');
+        assert.match(validationCsv, /Privacy consent is required/);
         await select(header + patientRow);
         await page.getByText(patientName, { exact: true }).waitFor();
         await validate.click();
@@ -83,7 +97,14 @@ async function verify() {
         await page.getByText('1 record saved.', { exact: false }).waitFor();
         const mappingDownload = page.waitForEvent('download');
         await page.getByRole('button', { name: 'Export ID Mappings' }).click();
-        assert.equal((await mappingDownload).suggestedFilename(), 'browser-qa-' + suffix + '-clinic-mappings.json');
+        const mappingFile = await mappingDownload;
+        assert.equal(mappingFile.suggestedFilename(), 'browser-qa-' + suffix + '-clinic-mappings.json');
+        const exported = JSON.parse(await readFile(await mappingFile.path(), 'utf8'));
+        assert.equal(exported.source, 'browser-qa-' + suffix);
+        for (const [recordType, external] of [['patients', 'patient-001'], ['appointments', 'visit-003'], ['services', 's-009']]) {
+            assert.ok(exported.mappings.some(row => row.record_type === recordType && row.source_id === external
+                && /^[1-9]\d*$/.test(row.record_id)));
+        }
         await page.goto('/patients');
         const importedPatient = page.getByRole('row').filter({ hasText: patientName });
         await importedPatient.waitFor();

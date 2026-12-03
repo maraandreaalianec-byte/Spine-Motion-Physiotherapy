@@ -10,7 +10,7 @@ async function verify() {
     assert.ok(frontend.port && !['5173', '8080'].includes(frontend.port));
     assert.equal(postgres.hostname, '127.0.0.1');
     assert.ok(postgres.port && postgres.port !== '5432');
-    const { request } = require(process.env.CLINIC_TEST_PLAYWRIGHT);
+    const { request, chromium } = require(process.env.CLINIC_TEST_PLAYWRIGHT);
     const { Client } = require(process.env.CLINIC_TEST_PG);
     const db = new Client({ connectionString: postgres.href });
     const tag = process.env.CLINIC_TEST_IMPORT_TAG || randomBytes(4).toString('hex');
@@ -24,8 +24,8 @@ async function verify() {
     const headers = {
         patients: 'name,birth_date,sex,mobile,email,address,condition_name,consent,consent_date,source_id',
         appointments: 'patient_id,service_id,visit_date,visit_time,status,visit_type,meeting_link,reason,source_id',
-        notes: 'patient_id,appointment_id,session_date,diagnosis,subjective,objective,assessment,plan,source_id',
-        bills: 'patient_id,appointment_id,bill_date,amount,discount,due_date,source_id',
+        notes: 'patient_id,appointment_id,session_date,diagnosis,subjective,objective,assessment,plan,program_id,source_id',
+        bills: 'patient_id,appointment_id,bill_date,amount,discount,due_date,source_id,discount_type',
         payments: 'bill_id,amount,payment_date,method,reference_no,source_id,patient_id',
         expenses: 'category_id,description,payee,amount,transaction_date,receipt_name,source_id',
     };
@@ -56,6 +56,60 @@ async function verify() {
         call(owner, '/imports/' + type + '/commit', 'POST', batchBody(text, mappings, revision), expected);
     const bind = (type, external, id) => ({ type, external, id: String(id) });
 
+    async function verifyDashboards(registeredPatients, clinicDate, programName) {
+        const browser = await chromium.launch({ executablePath: process.env.CLINIC_TEST_CHROME, headless: true });
+        try {
+            for (const [session, patient] of [[owner, false], [staff, false], [patientSession, true]]) {
+                const context = await browser.newContext({ storageState: await session.storageState() });
+                try {
+                    const page = await context.newPage();
+                    const errors = [];
+                    page.on('pageerror', error => errors.push(error.message));
+                    await page.goto(frontend.origin);
+                    await page.getByRole('heading', { name: patient ? /^Welcome,/ : 'Clinic Dashboard' }).waitFor();
+                    const stat = (label, value) => page.locator('.stat').filter({ has: page.getByText(label, { exact: true }) })
+                        .getByText(value, { exact: true }).waitFor();
+                    await stat('Outstanding balance', '₱300.00');
+                    if (patient) {
+                        await stat('Assigned exercises', '1');
+                        await page.locator('section').filter({ has: page.getByRole('heading', { name: 'Appointment requests and history' }) })
+                            .getByText(/Mar 04, 2023/).waitFor();
+                        assert.equal(await page.getByRole('heading', { name: 'Financial overview' }).count(), 0);
+                    } else {
+                        await stat('Registered patients', String(registeredPatients));
+                        await stat('Total income', '₱100.00');
+                        await stat('Total expenses', '₱40.00');
+                        await stat('Net income', '₱60.00');
+                        await page.goto(frontend.origin + '/reports');
+                        await page.getByLabel('From date').fill('2023-03-01');
+                        await page.getByLabel('To date').fill('2023-03-31');
+                        const summary = page.getByRole('region', { name: 'Financial summary' });
+                        for (const value of ['₱900.00', '₱150.00', '₱750.00']) {
+                            await summary.getByText(value, { exact: true }).waitFor();
+                        }
+                        await page.getByLabel('From date').fill(clinicDate);
+                        await page.getByLabel('To date').fill(clinicDate);
+                        for (const value of ['₱100.00', '₱40.00', '₱60.00']) {
+                            await summary.getByText(value, { exact: true }).waitFor();
+                        }
+                        if (session === owner) {
+                            await page.goto(frontend.origin + '/notes');
+                            await page.getByRole('row').filter({ hasText: 'Dolor en la muñeca' })
+                                .getByRole('button', { name: 'View', exact: true }).click();
+                            await page.getByRole('dialog', { name: 'Treatment Note' })
+                                .getByText(programName, { exact: true }).waitFor();
+                        }
+                    }
+                    assert.deepEqual(errors, []);
+                } finally {
+                    await context.close();
+                }
+            }
+        } finally {
+            await browser.close();
+        }
+    }
+
     async function importFile(type, text, mappings = []) {
         const plan = await validate(type, text, mappings);
         assert.equal(plan.ready, true, JSON.stringify(plan.rows));
@@ -75,9 +129,9 @@ async function verify() {
             const mapped = (type, external) => saved.find(row => row.record_type === type && row.source_id === external).record_id;
             const patientId = mapped('patients', '001');
             assert.equal((await lookup('SELECT name FROM patients WHERE id=$1', [patientId]))[0].name, 'Iñigo, Érica ' + tag);
-            const visitId = mapped('appointments', 'visit');
+            const visitId = mapped('appointments', '20001');
             const noteId = mapped('notes', 'note');
-            const billId = mapped('bills', 'bill');
+            const billId = mapped('bills', '30001');
             const paymentId = mapped('payments', 'part');
             const expenseId = mapped('expenses', 'expense');
             const [integrity] = await lookup(`
@@ -94,6 +148,10 @@ async function verify() {
                 note_status: 'Draft', subjective: 'First line\nSecond line', bill_net: '900.00', reference_no: '000012',
                 payment_date: '2023-03-05', linked_income: '300.00', expense: '150.00', transaction_date: '2023-03-07' });
             assert.ok((await call(owner, '/audit')).some(row => row.action === 'IMPORT_BATCH' && row.new_value.includes(source)));
+            for (const [type, external] of [['services', '201'], ['categories', '401'], ['programs', '301']]) {
+                assert.ok(mapped(type, external));
+            }
+            assert.equal((await validate('payments', csv('payments', '30002,5.00,2023-03-09,Cash,,second-visit-payment,001'))).ready, true);
             console.log('PASS: mappings, all six record types, dates, linked income, and audit survived restart.');
             return;
         }
@@ -151,54 +209,94 @@ async function verify() {
         const category = (await call(owner, '/records/categories', 'POST', { name: 'QA Expenses ' + tag })).id;
         assert.ok((await call(owner, '/imports/reference-options/services?q=' + service)).some(row => row.id === String(service)));
         const visits = csv('appointments',
-            '001,source-service,2023-03-04,08:33,Completed,In clinic,,,visit',
-            '001,source-service,2023-03-06,16:49,Declined,Online,,,declined');
-        assert.equal((await validate('appointments', visits)).unresolved, 2);
-        assert.equal((await validate('appointments', visits, [bind('services', 'source-service', 99999999)])).unresolved, 2);
+            '001,201,2023-03-04,08:33,Completed,In clinic,,,20001',
+            '001,201,2023-03-06,16:49,Declined,Online,,,declined',
+            '001,201,2023-03-08,10:30,Completed,In clinic,,,20002');
+        assert.equal((await validate('appointments', visits)).unresolved, 3);
+        assert.equal((await validate('appointments', visits, [bind('services', '201', 99999999)])).unresolved, 3);
         assert.equal((await validate('appointments', visits, [bind('patients', '001', batchIds['002'])])).ready, false);
-        await importFile('appointments', visits, [bind('services', 'source-service', service)]);
+        await validate('appointments', visits, [bind('services', '201', service), bind('services', '201', service)], 400);
+        await importFile('appointments', visits, [bind('services', '201', service)]);
+        const anotherSource = await call(owner, '/imports/appointments/validate', 'POST',
+            { ...batchBody(visits, []), source: source + '-other' });
+        assert.equal(anotherSource.unresolved, 3);
         const patientVisits = await call(patientSession, '/records/appointments');
-        assert.ok(patientVisits.some(row => String(row.id) === batchIds.visit && row.visit_time.startsWith('08:33')));
-        assert.equal((await lookup('SELECT COUNT(*)::int AS count FROM appointment_reminder_deliveries WHERE appointment_id=$1', [batchIds.visit]))[0].count, 0);
-        assert.equal((await validate('appointments', csv('appointments', '001,source-service,2023-03-04,08:33,Pending,In clinic,,,other'))).duplicates, 1);
+        assert.ok(patientVisits.some(row => String(row.id) === batchIds['20001'] && row.visit_time.startsWith('08:33')));
+        assert.equal((await lookup('SELECT COUNT(*)::int AS count FROM appointment_reminder_deliveries WHERE appointment_id=$1', [batchIds['20001']]))[0].count, 0);
+        assert.equal((await validate('appointments', csv('appointments', '001,201,2023-03-04,08:33,Pending,In clinic,,,other'))).duplicates, 1);
 
-        const notes = csv('notes', '001,visit,2023-03-04,"Dolor en la muñeca","First line\nSecond line",Observed,Assessment,Follow up,note');
-        assert.equal((await validate('notes', notes.replace('001,visit', '002,visit'))).invalid, 1);
-        await importFile('notes', notes);
+        const [programName] = await call(owner, '/records/programs/names');
+        const exercise = await call(owner, '/records/exercises', 'POST', {
+            name: 'QA Import Exercise ' + tag, category: 'Fixture', instructions: 'Fictional data',
+        });
+        const programValues = { name: programName, exercise_id: exercise.id, sets: 2, repetitions: 5,
+            assigned_date: '2023-03-02', status: 'Active' };
+        const ownProgram = await call(owner, '/records/programs', 'POST', { ...programValues, patient_id: batchIds['001'] });
+        const otherProgram = await call(owner, '/records/programs', 'POST', { ...programValues, patient_id: batchIds['002'] });
+        const previousPrograms = await call(owner, '/records/programs');
+        const notes = csv('notes', '001,20001,2023-03-04,"Dolor en la muñeca","First line\nSecond line",Observed,Assessment,Follow up,301,note');
+        assert.equal((await validate('notes', notes.replace('001,20001', '002,20001'))).invalid, 1);
+        const wrongProgram = await validate('notes', notes, [bind('programs', '301', otherProgram.id)]);
+        assert.match(wrongProgram.rows[0].issues[0].message, /different patient/);
+        await importFile('notes', notes, [bind('programs', '301', ownProgram.id)]);
         const savedNote = (await call(owner, '/records/notes')).find(row => String(row.id) === batchIds.note);
         assert.equal(savedNote.status, 'Draft');
         assert.equal(savedNote.subjective, 'First line\nSecond line');
+        assert.equal(savedNote.program_id, ownProgram.id);
+        assert.equal(savedNote.program_name, programName);
+        assert.deepEqual(await call(owner, '/records/programs'), previousPrograms);
+        assert.deepEqual((await call(patientSession, '/records/programs')).map(row => row.id), [ownProgram.id]);
         assert.deepEqual(await call(patientSession, '/patient/treatment-summaries'), []);
 
-        const bills = csv('bills', '001,visit,2023-03-04,1000.00,100.00,2023-03-31,bill');
+        const bills = csv('bills', '001,20001,2023-03-04,1000.00,100.00,2023-03-31,30001,',
+            '001,20002,2023-03-08,450.00,50.00,2023-03-31,30002,PhilHealth');
         assert.equal((await validate('bills', bills.replace('100.00', '1200.00'))).invalid, 1);
         await importFile('bills', bills);
-        const bill = () => call(patientSession, '/records/bills').then(rows => rows.find(row => String(row.id) === batchIds.bill));
+        const bill = () => call(patientSession, '/records/bills').then(rows => rows.find(row => String(row.id) === batchIds['30001']));
         assert.equal(Number((await bill()).amount), 900);
         assert.equal(Number((await bill()).balance), 900);
+        // The unclassified legacy discount stores net and discount without inventing a discount type.
+        assert.equal(Number((await bill()).service_subtotal), 1000);
+        assert.deepEqual(await lookup('SELECT (amount + discount)::text AS gross, discount_type FROM bills WHERE id=$1',
+            [batchIds['30001']]), [{ gross: '1000.00', discount_type: null }]);
+        assert.deepEqual(await lookup('SELECT service_rate::text AS gross, discount::text FROM bills WHERE id=$1',
+            [batchIds['30002']]), [{ gross: '450.00', discount: '50.00' }]);
         assert.deepEqual(await call(patientSession, '/records/payments'), []);
-        const payment = csv('payments', 'bill,300.00,2023-03-05,GCash,000012,part,001', 'bill,600.00,2023-03-06,Cash,,full,001');
+        const part = '30001,300.00,2023-03-05,GCash,000012,part,001';
+        const full = '30001,600.00,2023-03-06,Cash,,full,001';
+        const payment = csv('payments', part, full);
         assert.equal((await validate('payments', payment.replace('600.00', '700.00'))).invalid, 1);
         assert.equal((await validate('payments', payment.replace('000012', ''))).invalid, 1);
-        await importFile('payments', payment);
+        await importFile('payments', csv('payments', part));
+        assert.equal(Number((await bill()).balance), 600);
+        await importFile('payments', csv('payments', full));
         assert.equal(Number((await bill()).balance), 0);
         assert.equal((await call(patientSession, '/records/payments')).find(row => String(row.id) === batchIds.part).reference_no, '000012');
         assert.equal((await call(patientSession, '/records/payments/' + batchIds.full + '/receipt')).payment.payment_date, '2023-03-06');
         const income = await lookup('SELECT amount,transaction_date::text FROM income WHERE payment_id=ANY($1::bigint[])', [[batchIds.part, batchIds.full]]);
         assert.equal(income.length, 2);
         assert.equal(income.reduce((sum, row) => sum + Number(row.amount), 0), 900);
+        assert.equal((await validate('payments', payment)).duplicates, 2);
+        assert.equal((await lookup('SELECT count(*)::int AS total FROM payments WHERE bill_id=$1', [batchIds['30002']]))[0].total, 0);
 
-        const expenses = csv('expenses', `category,Historically recorded ${tag},Clinic vendor,150.00,2023-03-07,original.pdf,expense`);
-        await importFile('expenses', expenses, [bind('categories', 'category', category)]);
+        await call(owner, '/records/recurring', 'POST', {
+            description: 'Existing schedule ' + tag, category_id: category, amount: 42, next_due: '2099-03-01', frequency: 'Monthly',
+        });
+        const previousSchedules = await call(owner, '/records/recurring');
+        const expenses = csv('expenses', `401,Historically recorded ${tag},Clinic vendor,150.00,2023-03-07,original.pdf,expense`);
+        await importFile('expenses', expenses, [bind('categories', '401', category)]);
         const expense = await call(owner, '/records/expenses/' + batchIds.expense);
         assert.equal(expense.source_receipt_name, 'original.pdf');
         assert.equal(expense.has_receipt, false);
         assert.equal(expense.transaction_date, '2023-03-07');
+        assert.equal(expense.category_id, category);
+        assert.equal(expense.recurring_id, null);
+        assert.deepEqual(await call(owner, '/records/recurring'), previousSchedules);
         assert.equal(900 - Number(expense.amount), 750);
         assert.equal((await validate('expenses', expenses)).duplicates, 1);
 
-        const failure = csv('expenses', `category,Rollback good ${tag},Vendor,1,2023-03-08,,good`,
-            `category,Rollback blocked ${tag},Vendor,2,2023-03-08,,blocked`);
+        const failure = csv('expenses', `401,Rollback good ${tag},Vendor,1,2023-03-08,,good`,
+            `401,Rollback blocked ${tag},Vendor,2,2023-03-08,,blocked`);
         const ready = await validate('expenses', failure);
         assert.equal(ready.ready, true);
         // A test-only constraint exercises a failure after the first row has already been inserted.
@@ -214,6 +312,18 @@ async function verify() {
             await db.query(`ALTER TABLE expenses DROP CONSTRAINT ${constraint}`);
         }
         assert.ok((await call(owner, '/audit')).some(row => row.action === 'IMPORT_BATCH' && row.new_value.includes('rolled_back') && row.new_value.includes(source)));
+        const clinicDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        await importFile('payments', csv('payments', `30002,100.00,${clinicDate},Cash,,current-payment,001`));
+        await importFile('expenses', csv('expenses', `401,Current expense ${tag},Clinic vendor,40.00,${clinicDate},,current-expense`));
+        const permissions = await call(owner, '/permissions/staff');
+        const dashboardPermissions = Object.fromEntries(['patients', 'appointments', 'services', 'bills', 'income', 'expenses', 'categories']
+            .map(type => [type, permissions[type] === 'edit' ? 'edit' : 'view']));
+        try {
+            await call(owner, '/permissions/staff', 'PUT', { ...permissions, ...dashboardPermissions });
+            await verifyDashboards((await call(owner, '/records/patients')).length, clinicDate, programName);
+        } finally {
+            await call(owner, '/permissions/staff', 'PUT', permissions);
+        }
         console.log(`PASS: six atomic CSV types, Unicode, mappings, readiness, rollback, first sign-in, clinical privacy and cash reconciliation. Fixture ${tag}.`);
     } finally {
         await owner.dispose();

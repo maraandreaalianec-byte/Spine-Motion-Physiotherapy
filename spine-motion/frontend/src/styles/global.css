@@ -2581,6 +2581,10 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     overflow-y: auto;
 }
 
+:is(.expense-form, .recurring-form) .formgrid :is(input:not([type="file"]), select) {
+    height: 42px;
+}
+
 .expense-form-error {
     box-sizing: border-box;
     min-height: 52px;
@@ -3859,6 +3863,10 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     overflow: auto;
 }
 
+.recurring-form .formgrid {
+    align-items: start;
+}
+
 .recurring-form .field {
     min-width: 0;
     color: var(--text);
@@ -3877,9 +3885,10 @@ body:has(.treatment-note-modal, .modal .searchable-picker) {
     line-height: 1.5;
 }
 
-.recurring-form .recurring-date-control > input {
+.recurring-form .recurring-date-control > input[type="date"] {
     display: block;
     padding-right: 12px;
+    color: var(--text);
 }
 
 .recurring-form .recurring-date-display {

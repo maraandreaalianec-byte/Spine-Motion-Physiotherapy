@@ -44,4 +44,60 @@ FROM appointment_reminder_deliveries d JOIN appointments a ON a.id=d.appointment
 WHERE d.status IN ('Scheduled','Processing','Available','Read') AND d.patient_id IS DISTINCT FROM a.patient_id;
 
 SELECT count(*) AS import_audit_entries FROM audit_log WHERE action='IMPORT';
+
+-- Missing migration objects appear as false or NULL without failing the audit.
+SELECT to_regclass('import_record_mappings') IS NOT NULL AS import_mapping_table,
+       to_regclass('audit_import_fingerprint_idx') IS NOT NULL AS import_fingerprint_index,
+       to_regclass('notes_one_documented_note_per_appointment') IS NOT NULL AS documented_note_index;
+
+WITH expected(table_name, column_name) AS (VALUES
+    ('patients','condition_name'),
+    ('users','birth_date'), ('users','sex'), ('users','mobile'), ('users','email'), ('users','address'),
+    ('users','managed_password_reset'), ('users','session_version'),
+    ('notes','former_recorded_by'), ('note_amendments','author_id'), ('note_amendments','former_author_id'),
+    ('messages','former_sender_name'), ('messages','former_sender_role'),
+    ('expenses','source_receipt_name'),
+    ('import_record_mappings','source'), ('import_record_mappings','record_type'),
+    ('import_record_mappings','source_id'), ('import_record_mappings','record_id'),
+    ('import_record_mappings','created_at')
+)
+SELECT e.table_name, e.column_name, c.data_type, c.character_maximum_length, c.is_nullable, c.column_default
+FROM expected e LEFT JOIN information_schema.columns c
+  ON c.table_schema='spine_motion' AND c.table_name=e.table_name AND c.column_name=e.column_name
+ORDER BY e.table_name,e.column_name;
+
+SELECT conname, convalidated, pg_get_constraintdef(oid) AS definition
+FROM pg_constraint WHERE conrelid=to_regclass('import_record_mappings')
+ORDER BY conname;
+
+SELECT c.relname AS index_name, i.indisvalid, pg_get_indexdef(i.indexrelid) AS definition
+FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+WHERE c.relnamespace='spine_motion'::regnamespace AND c.relname IN
+    ('audit_import_fingerprint_idx','notes_one_documented_note_per_appointment','notes_recorded_by_idx',
+     'note_amendments_author_idx','message_hides_user_idx','reminders_created_by_idx')
+ORDER BY c.relname;
+
+DO $audit$
+DECLARE stale bigint;
+BEGIN
+    IF to_regclass('import_record_mappings') IS NULL THEN
+        RAISE NOTICE 'Import mapping targets unavailable because the mapping table is absent.';
+        RETURN;
+    END IF;
+    SELECT count(*) INTO stale FROM import_record_mappings m
+    WHERE NOT CASE m.record_type
+        WHEN 'patients' THEN EXISTS (SELECT 1 FROM patients WHERE id=m.record_id)
+        WHEN 'appointments' THEN EXISTS (SELECT 1 FROM appointments WHERE id=m.record_id)
+        WHEN 'notes' THEN EXISTS (SELECT 1 FROM notes WHERE id=m.record_id)
+        WHEN 'bills' THEN EXISTS (SELECT 1 FROM bills WHERE id=m.record_id)
+        WHEN 'payments' THEN EXISTS (SELECT 1 FROM payments WHERE id=m.record_id)
+        WHEN 'expenses' THEN EXISTS (SELECT 1 FROM expenses WHERE id=m.record_id)
+        WHEN 'services' THEN EXISTS (SELECT 1 FROM services WHERE id=m.record_id)
+        WHEN 'categories' THEN EXISTS (SELECT 1 FROM categories WHERE id=m.record_id)
+        WHEN 'programs' THEN EXISTS (SELECT 1 FROM programs WHERE id=m.record_id)
+        WHEN 'income' THEN EXISTS (SELECT 1 FROM income WHERE id=m.record_id)
+        ELSE false END;
+    RAISE NOTICE 'Stale or unsupported import mapping targets: %', stale;
+END
+$audit$;
 ROLLBACK;

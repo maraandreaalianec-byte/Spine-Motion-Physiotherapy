@@ -16,11 +16,17 @@ async function verify() {
     const row = (page, id) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: '#' + id, exact: true }) });
     const pageErrors = [];
     let expenseOverlayReference;
+    let expenseMobileOverlayReference;
     let expenseFocusReference;
     let expenseInvalidAmountReference;
 
     async function session() {
         const context = await browser.newContext({ baseURL: url.origin });
+        // Use the declared local fallback stack in this offline browser fixture.
+        // Remote font stalls must not delay navigation or change overlay comparisons between reloads.
+        await context.route('https://fonts.googleapis.com/**', route => route.fulfill({
+            contentType: 'text/css', body: '',
+        }));
         const page = await context.newPage();
         page.setDefaultTimeout(12000);
         page.on('pageerror', error => pageErrors.push(error.message));
@@ -62,8 +68,14 @@ async function verify() {
     }
 
     async function captureOverlayStyles(page, selectors) {
-        await page.locator('.modal.expense-modal').evaluate(modal => {
+        await page.mouse.move(0, 0);
+        await page.locator('.modal.expense-modal').evaluate(async modal => {
             if (modal.contains(document.activeElement)) document.activeElement.blur();
+            // Compare the settled controls with the pointer and keyboard focus clear of both overlays.
+            await document.fonts.ready;
+            void modal.offsetWidth;
+            await Promise.allSettled(modal.getAnimations({ subtree: true })
+                .filter(animation => animation instanceof CSSTransition).map(animation => animation.finished));
         });
         return page.locator('.modal.expense-modal').evaluate((modal, targets) => {
             const properties = [
@@ -95,8 +107,11 @@ async function verify() {
     }
 
     async function captureFocusedControlStyles(page, selector) {
-        return page.locator('.modal.expense-modal').locator(selector).evaluate(element => {
+        return page.locator('.modal.expense-modal').locator(selector).evaluate(async element => {
             element.focus();
+            void element.offsetWidth;
+            await Promise.allSettled(element.getAnimations()
+                .filter(animation => animation instanceof CSSTransition).map(animation => animation.finished));
             const style = getComputedStyle(element);
             const result = { borderColor: style.borderColor, boxShadow: style.boxShadow };
             element.blur();
@@ -104,12 +119,20 @@ async function verify() {
         });
     }
 
-    async function captureInvalidAmountStyles(modal) {
-        return modal.locator('input[aria-invalid="true"]').evaluate(input => ({
-            borderColor: getComputedStyle(input).borderColor,
-            boxShadow: getComputedStyle(input).boxShadow,
-            messageColor: getComputedStyle(input.closest('.field').querySelector('.expense-amount-feedback')).color,
-        }));
+    async function captureInvalidAmountStyles(modal, alert) {
+        await alert.waitFor();
+        const control = await modal.locator('input[aria-invalid="true"]').evaluate(async input => {
+            // Refocusing the recurring amount clears its feedback for the next edit.
+            input.blur();
+            void input.offsetWidth;
+            await Promise.allSettled(input.getAnimations()
+                .filter(animation => animation instanceof CSSTransition).map(animation => animation.finished));
+            return {
+                borderColor: getComputedStyle(input).borderColor,
+                boxShadow: getComputedStyle(input).boxShadow,
+            };
+        });
+        return { ...control, messageColor: await alert.evaluate(element => getComputedStyle(element).color) };
     }
 
     function assertStyleMatches(actual, reference, name, properties) {
@@ -225,7 +248,14 @@ async function verify() {
         assert.equal(styles.close.rect.height, reference.close.rect.height);
         assert.equal(styles.cancel.rect.height, reference.cancel.rect.height);
         assert.equal(styles.save.rect.height, reference.save.rect.height);
-        assert.equal(geometry.amountHelp.y, geometry.frequencyHelp.y);
+        if (singleColumn) {
+            // Each helper follows its own control when the fields stack on mobile.
+            assert.ok(geometry.amountHelp.y >= geometry.amount.y + geometry.amount.height);
+            assert.ok(geometry.amountHelp.y + geometry.amountHelp.height <= geometry.frequency.y);
+            assert.ok(geometry.frequencyHelp.y >= geometry.frequency.y + geometry.frequency.height);
+        } else {
+            assert.equal(geometry.amountHelp.y, geometry.frequencyHelp.y);
+        }
         assert.equal(geometry.amount.height, geometry.frequency.height);
         assert.equal(geometry.dateDue.height, geometry.status.height);
         assert.ok(geometry.dateDisplay.x + geometry.dateDisplay.width
@@ -233,16 +263,20 @@ async function verify() {
         assert.deepEqual(await captureFocusedControlStyles(page, '.recurring-expense-name-field > input'),
             expenseFocusReference);
         assert.equal(geometry.columns, singleColumn ? 1 : 2);
-        if (!singleColumn) {
-            for (const [left, right] of [
-                [geometry.expenseName, geometry.category],
-                [geometry.amount, geometry.frequency],
-                [geometry.dateDue, geometry.status],
-            ]) {
-                assert.equal(left.y, right.y);
-                assert.equal(left.width, right.width);
-                assert.equal(left.height, right.height);
+        for (const [name, left, right] of [
+            ['Expense name and category', geometry.expenseName, geometry.category],
+            ['Amount and frequency', geometry.amount, geometry.frequency],
+            ['Due date and status', geometry.dateDue, geometry.status],
+        ]) {
+            if (singleColumn) {
+                assert.ok(left.y + left.height <= right.y, name + ' stack without overlap');
+                assert.equal(left.width, geometry.grid.width, name + ' full-width mobile field');
+            } else {
+                assert.equal(left.y, right.y, name + ' vertical alignment');
             }
+            assert.equal(left.width, right.width, name + ' width');
+            assert.equal(left.height, 42, name + ' first control height');
+            assert.equal(right.height, 42, name + ' second control height');
         }
         assert.equal(geometry.payee.width, geometry.grid.width);
         assert.equal(geometry.notes.width, geometry.grid.width);
@@ -292,7 +326,7 @@ async function verify() {
         await page.getByRole('button', { name: 'Record Expense', exact: true }).click();
         await pickCategory(page, 'Utilities');
         const overlay = dialog(page);
-        expenseOverlayReference = await captureOverlayStyles(page, {
+        const expenseStyleTargets = {
             modal: '$modal',
             title: '.pagehead h2',
             close: '.pagehead > button',
@@ -313,7 +347,13 @@ async function verify() {
             cancel: '.formactions button[type="button"]',
             save: '.formactions button[type="submit"]',
             amountPlaceholder: { selector: '#expense-amount', pseudo: '::placeholder' },
-        });
+        };
+        expenseOverlayReference = await captureOverlayStyles(page, expenseStyleTargets);
+        const referenceViewport = page.viewportSize();
+        await page.setViewportSize({ width: 390, height: 800 });
+        // Chromium resolves auto insets to pixels using the control's current viewport width.
+        expenseMobileOverlayReference = await captureOverlayStyles(page, expenseStyleTargets);
+        await page.setViewportSize(referenceViewport);
         expenseFocusReference = await captureFocusedControlStyles(page, '#expense-payee');
         await overlay.getByLabel(/Payee/).fill(original.payee);
         await overlay.getByLabel('Description', { exact: true }).fill(original.description);
@@ -322,8 +362,9 @@ async function verify() {
         await overlay.getByRole('combobox', { name: 'Payment Method' }).selectOption('GCash');
         await overlay.getByLabel('Reference Number').fill(original.reference_no);
         await overlay.getByRole('button', { name: 'Save Expense' }).click();
-        await overlay.getByRole('alert').filter({ hasText: 'Please enter a valid expense amount greater than ₱0.00.' }).waitFor();
-        expenseInvalidAmountReference = await captureInvalidAmountStyles(overlay);
+        const expenseAmountAlert = overlay.getByRole('alert')
+            .filter({ hasText: 'Please enter a valid expense amount greater than ₱0.00.' });
+        expenseInvalidAmountReference = await captureInvalidAmountStyles(overlay, expenseAmountAlert);
         const amount = overlay.getByLabel(/Amount \(PHP\)/);
         for (const [typed, formatted] of [
             ['500', '500.00'], ['500.5', '500.50'], ['1,500', '1,500.00'], ['12,500.75', '12,500.75'],
@@ -438,9 +479,9 @@ async function verify() {
         const desktopViewport = page.viewportSize();
         await assertRecurringOverlayLayout(page, expenseOverlayReference, false);
         await page.setViewportSize({ width: 390, height: 800 });
-        await assertRecurringOverlayLayout(page, expenseOverlayReference, true);
+        await assertRecurringOverlayLayout(page, expenseMobileOverlayReference, true);
         await page.setViewportSize(desktopViewport);
-        assert.equal(await recurringOverlay.getByLabel('Date Due').count(), 1);
+        assert.equal(await recurringOverlay.getByLabel('Date Due', { exact: true }).count(), 1);
         assert.equal(await recurringOverlay.getByLabel('End date').count(), 0);
         assert.equal(await recurringOverlay.locator('input[type=date]').count(), 1);
         assert.equal(await recurringOverlay.locator('.recurring-date-display').innerText(), 'Nov 27, 2025');
@@ -453,18 +494,18 @@ async function verify() {
         const recurringForm = dialog(page);
         await assertRecurringOverlayLayout(page, expenseOverlayReference, false);
         await page.setViewportSize({ width: 390, height: 800 });
-        await assertRecurringOverlayLayout(page, expenseOverlayReference, true);
+        await assertRecurringOverlayLayout(page, expenseMobileOverlayReference, true);
         await page.setViewportSize(desktopViewport);
         await pickCategory(page, 'Utilities');
         await recurringForm.getByLabel('Expense Name').fill('Fictional monthly bill');
         await recurringForm.getByLabel('Frequency').selectOption('Monthly');
-        await recurringForm.getByLabel('Date Due').fill(date);
+        await recurringForm.getByLabel('Date Due', { exact: true }).fill(date);
         const recurringAmount = recurringForm.getByLabel(/Amount \(PHP\)/);
         await recurringAmount.fill('0.00');
         await recurringForm.getByRole('button', { name: 'Save Recurring Expense' }).click();
-        await recurringForm.getByRole('alert')
-            .filter({ hasText: 'Please enter a valid recurring expense amount greater than ₱0.00.' }).waitFor();
-        assert.deepEqual(await captureInvalidAmountStyles(recurringForm), expenseInvalidAmountReference);
+        const recurringAmountAlert = recurringForm.getByRole('alert')
+            .filter({ hasText: 'Please enter a valid recurring expense amount greater than ₱0.00.' });
+        assert.deepEqual(await captureInvalidAmountStyles(recurringForm, recurringAmountAlert), expenseInvalidAmountReference);
         for (const [typed, formatted] of [
             ['500', '500.00'], ['750.50', '750.50'], ['1500', '1,500.00'],
             ['12000', '12,000.00'], ['12500.75', '12,500.75'], ['12,500.75', '12,500.75'],
@@ -488,7 +529,7 @@ async function verify() {
         await page.goto('/recurring');
         await page.getByRole('heading', { name: 'Recurring expenses', exact: true }).waitFor();
         const scheduleRow = page.getByRole('row').filter({ hasText: 'Fictional monthly bill' });
-        const dueDateInput = page.getByLabel('Date Due');
+        const dueDateInput = page.getByLabel('Date Due', { exact: true });
         const dueDateControl = page.locator('.recurring-date-filter .recurring-date-control');
         assert.equal(await page.locator('.recurring-date-display').first().innerText(), 'All dates');
         const initialDateBox = await dueDateControl.boundingBox();
@@ -508,7 +549,7 @@ async function verify() {
         await page.getByLabel('Search recurring schedules').fill('Fictional monthly bill');
         await page.getByLabel('Filter by category').selectOption(String(utilities.id));
         await page.getByLabel('Filter by frequency').selectOption('Monthly');
-        await page.getByLabel('Date Due').fill('2025-11-27');
+        await dueDateInput.fill('2025-11-27');
         await page.getByRole('heading', { name: 'No matching recurring expenses found.', exact: true }).waitFor();
         assert.equal(await page.getByRole('button', { name: 'Clear filters' }).count(), 1);
         assert.equal(await page.locator('.recurring-empty button').count(), 0);
@@ -543,10 +584,15 @@ async function verify() {
         await scheduleRow.getByRole('button', { name: 'Pause', exact: true }).click();
         await scheduleRow.getByText('Inactive').waitFor();
         await scheduleRow.getByRole('button', { name: 'Resume', exact: true }).click();
-        await scheduleRow.getByText('Upcoming').waitFor();
-        const archiveDialog = page.waitForEvent('dialog');
-        await scheduleRow.getByRole('button', { name: 'Archive', exact: true }).click();
-        await (await archiveDialog).accept();
+        // Resuming keeps the earliest unpaid occurrence, including an overdue one.
+        await scheduleRow.getByText('Overdue', { exact: true }).waitFor();
+        const resumedSchedule = (await api(owner, recurring)).find(row => row.id === schedule.id);
+        assert.equal(resumedSchedule.active, true);
+        assert.equal(resumedSchedule.next_due, '2025-12-28');
+        await Promise.all([
+            page.waitForEvent('dialog').then(confirmation => confirmation.accept()),
+            scheduleRow.getByRole('button', { name: 'Archive', exact: true }).click(),
+        ]);
         await scheduleRow.getByText('Archived').waitFor();
         await api(owner, `${recurring}/${schedule.id}`, 'DELETE', undefined, 409);
         const requestId = randomUUID();
@@ -563,7 +609,7 @@ async function verify() {
         const unusedCategory = 'Unused Clinic Category ' + tag;
         await page.getByRole('button', { name: '+ Add category', exact: true }).click();
         await dialog(page).getByLabel('Category name').fill(unusedCategory);
-        const addStatus = dialog(page).getByLabel('Status', { exact: true });
+        const addStatus = dialog(page).getByRole('combobox');
         assert.deepEqual(await addStatus.locator('option').allTextContents(),
             ['Active', 'Overdue', 'Due Soon', 'Upcoming', 'Inactive', 'Ended', 'Archived']);
         assert.equal(await addStatus.inputValue(), 'Active');
@@ -576,7 +622,7 @@ async function verify() {
         assert.equal((await api(owner, categories)).some(category => category.name === unusedCategory), false);
         await categoryRow(testCategory).getByRole('button', { name: `Edit ${testCategory}`, exact: true }).click();
         await dialog(page).getByLabel('Category name').fill(renamed);
-        const editStatus = dialog(page).getByLabel('Status', { exact: true });
+        const editStatus = dialog(page).getByRole('combobox');
         assert.deepEqual(await editStatus.locator('option').allTextContents(),
             ['Active', 'Overdue', 'Due Soon', 'Upcoming', 'Inactive', 'Ended', 'Archived']);
         assert.equal(await editStatus.inputValue(), 'Active');
@@ -616,11 +662,16 @@ async function verify() {
         await staff.page.goto('/alerts');
         await staff.page.waitForURL(url => url.pathname === '/');
         assert.equal(await staff.page.getByRole('heading', { name: 'Alerts', exact: true }).count(), 0);
+        await staff.page.goto('/categories');
+        await staff.page.getByRole('heading', { name: 'Expense categories', exact: true }).waitFor();
+        const staffCategoryTable = staff.page.getByRole('table').filter({
+            has: staff.page.getByRole('columnheader', { name: 'Category', exact: true }),
+        });
+        await staffCategoryTable.waitFor();
         assert.equal(await staff.page.getByRole('button', { name: '+ Add category', exact: true }).count(), 0);
-        assert.equal(await staff.page.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
-        assert.equal(await staff.page.getByRole('button', { name: 'Deactivate', exact: true }).count(), 0);
-        assert.equal(await staff.page.getByRole('columnheader', { name: 'Recurring schedules', exact: true }).count(), 0);
-        assert.equal(await staff.page.getByRole('columnheader').count(), 4);
+        assert.equal(await staffCategoryTable.getByRole('button', { name: /^(Edit|Deactivate|Reactivate|Delete) / }).count(), 0);
+        assert.deepEqual(await staffCategoryTable.getByRole('columnheader').allTextContents(),
+            ['Category', 'Status', 'Expense activity', 'Actions']);
         assert.ok(await staff.page.locator('.category-table-wrap').evaluate(node =>
             node.scrollWidth > node.clientWidth && node.getBoundingClientRect().width <= innerWidth));
 
@@ -636,9 +687,30 @@ async function verify() {
         if (process.env.CLINIC_TEST_EXPENSE_XLSX) await report.saveAs(process.env.CLINIC_TEST_EXPENSE_XLSX);
         await page.getByLabel('Report type', { exact: true }).selectOption('net');
         await page.locator('.report-net-card').getByText('-₱429.50', { exact: true }).waitFor();
+
+        const deletable = await api(owner, expenses, 'POST', {
+            ...original, description: 'Fictional expense for deletion', amount: '12.50', request_id: randomUUID(),
+        });
+        await api(staff, `${expenses}/${deletable.id}`, 'DELETE', undefined, 403);
+        await page.goto('/expenses');
+        const deleteExpense = row(page, deletable.id).getByRole('button', { name: 'Delete', exact: true });
+        await Promise.all([
+            page.waitForEvent('dialog').then(confirmation => confirmation.dismiss()),
+            deleteExpense.click(),
+        ]);
+        assert.ok((await api(owner, expenses)).some(expense => expense.id === deletable.id));
+        await Promise.all([
+            page.waitForEvent('dialog').then(confirmation => confirmation.accept()),
+            deleteExpense.click(),
+        ]);
+        await page.getByRole('status').filter({ hasText: 'Expense deleted.' }).waitFor();
+        await page.reload();
+        await row(page, expense.id).waitFor();
+        assert.equal(await row(page, deletable.id).count(), 0);
+        assert.ok(!(await api(owner, expenses)).some(expense => expense.id === deletable.id));
         assert.deepEqual(pageErrors, []);
         await api(owner, '/permissions/staff', 'PUT', policy);
-        console.log('PASS: Chrome defaults, quick add and draft retention, category workspace edits/status, receipt preview/download/removal, permissions, recurring posting, inactive history, exact reports and Excel export.');
+        console.log('PASS: Chrome defaults, quick add and draft retention, category workspace edits/status, receipt preview/download/removal, permissions, recurring posting, inactive history, exact reports and Excel export, and expense deletion.');
     } finally { await browser.close(); }
 }
 
