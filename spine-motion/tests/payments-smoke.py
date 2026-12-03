@@ -39,7 +39,8 @@ def verify():
     staff_username, staff_pw = 'qa-payment-staff-' + tag, secrets.token_urlsafe(24)
     call(owner, '/records/users', 'POST', dict(username=staff_username, name='QA Payment Staff',
         role='STAFF', active=True, password=staff_pw))
-    staff = login(staff_username, staff_pw)
+    staff = client()
+    helper["activate_managed_account"](staff, staff_username, staff_pw)
     options = '/records/payments/bills'
     payments = '/records/payments'
     service = call(owner, '/records/services', 'POST', dict(name='QA payment service ' + tag, rate='2500.50'))['id']

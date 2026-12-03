@@ -1,8 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Heading, useData } from '../components/Common';
-import { api, today } from '../services/api';
+import { api } from '../services/api';
 import modules from '../services/modules.json';
-import { importFileLimit, previewRecordImport } from '../services/recordImport';
 import { formatDateTime, formatDateTimeField, formatTimestampDate } from '../services/dateTimeFormatting';
 
 function formatAuditSnapshot(value) {
@@ -46,98 +45,8 @@ export function Audit() {
         </section>
     </>;
 }
-export function Imports() {
-    const [type, setType] = useState('patients'), [rows, setRows] = useState([]), [errors, setErrors] = useState([]), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false);
-    const selection = useRef(0);
-    const importing = useRef(false);
-    const [fileRevision, setFileRevision] = useState(0);
-    async function read(file) {
-        const current = ++selection.current;
-        setMsg('');
-        setRows([]);
-        setErrors([]);
-        try {
-            if (file.size > importFileLimit) throw new Error('Choose a CSV file no larger than 2 MB.');
-            const fields = modules[type].fields;
-            const referenceModules = [...new Set(fields.filter(field => field.type === 'ref').map(field => field.ref))];
-            const [bytes, existing, ...references] = await Promise.all([
-                file.arrayBuffer(), api('/records/' + type), ...referenceModules.map(name => api('/records/' + name)),
-            ]);
-            let csv;
-            try { csv = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-            catch { throw new Error('Save the spreadsheet as a UTF-8 CSV and try again.'); }
-            const preview = previewRecordImport(csv, type, fields, existing,
-                Object.fromEntries(referenceModules.map((name, i) => [name, references[i]])), today());
-            if (current !== selection.current) return;
-            setRows(preview.rows);
-            setErrors(preview.errors);
-        }
-        catch (e) {
-            if (current === selection.current) setErrors([e.message]);
-        }
-    }
-    async function commit() {
-        if (importing.current || !rows.length ||
-            !confirm(`Import ${rows.length} validated candidates? Rows may still fail server validation.`))
-            return;
-        importing.current = true;
-        setBusy(true);
-        setMsg('');
-        let count = 0, failed = [];
-        for (const row of rows) {
-            try {
-                await api('/imports/' + type, { method: 'POST', body: JSON.stringify(row.values) });
-                count++;
-            }
-            catch (e) {
-                failed.push(`Row ${row.line}: ${e.message}`);
-            }
-        }
-        setMsg(`${count} records saved; ${failed.length} rejected by server.`);
-        setErrors(e => [...e, ...failed]);
-        setRows([]);
-        setFileRevision(revision => revision + 1);
-        importing.current = false;
-        setBusy(false);
-    }
-    return <>
-        <Heading title="Previous records import" description="Export Google Sheets as CSV, then review before importing."/>
-        <section className="card stack">
-            <label>Record type<select value={type} disabled={busy} onChange={e => {
-        selection.current++;
-        setType(e.target.value);
-        setRows([]);
-        setErrors([]);
-        setMsg('');
-    }}>
-                {[
-        'patients', 'services', 'appointments', 'expenses', 'income', 'categories', 'notes', 'bills', 'payments'
-    ].map(t => <option key={t} value={t}>{modules[t].title}</option>)}
-            </select></label>
-            <p className="muted">CSV column headers: {modules[type].fields.map(f => f.key).join(', ')}. Reference fields use database IDs; dates use YYYY-MM-DD. Original dates are retained.</p>
-            <input key={type + fileRevision} type="file" accept=".csv" disabled={busy} onChange={e => e.target.files[0] && read(e.target.files[0])}/>
-            <div className="notice">{rows.length} candidates ready for server validation · {errors.length} warnings</div>
-            {errors.map((e, i) => <div className="error" key={i}>{e}</div>)}
-            {rows.length > 0 && <div className="tablewrap">
-                <table>
-                    <thead>
-                        <tr>{Object.keys(rows[0].values).map(k => <th key={k}>{k}</th>)}</tr>
-                    </thead>
-                    <tbody>
-                        {rows.slice(0, 20).map(row => <tr key={row.line}>{Object.entries(row.values).map(([key, value]) => {
-                            const field = modules[type].fields.find(item => item.key === key);
-                            return <td key={key}>{field ? formatDateTimeField(value, field) ?? value : value}</td>;
-                        })}</tr>)}
-                    </tbody>
-                </table>
-            </div>}
-            <button className="btn" disabled={!rows.length || busy} onClick={commit}>{busy ? 'Importing…' : 'Confirm import'}</button>
-            {msg && <p className="notice">{msg}</p>}
-        </section>
-    </>;
-}
+export { default as Imports } from './PreviousRecordsImport';
 
-// The owner manages one access policy for the Staff role, not a separate dashboard.
 export function StaffPermissions() {
     const { data, error, loading, refresh } = useData(['/permissions/staff']);
     const [draft, setDraft] = useState(null);

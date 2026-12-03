@@ -1,10 +1,11 @@
 // All requests go through Vite's same-origin proxy to the Java API.
 // A new CSRF token is requested for every mutation, including after session rotation.
 export class ApiError extends Error {
-    constructor(message, status, field) {
+    constructor(message, status, field, details) {
         super(message);
         this.status = status;
         this.field = field;
+        this.details = details;
     }
 }
 
@@ -40,7 +41,7 @@ async function request(path, options = {}) {
         if (response.status === 403 && path.startsWith('/records/')) {
             window.dispatchEvent(new Event('clinic-permissions-changed'));
         }
-        throw new ApiError(message, response.status, body?.field);
+        throw new ApiError(message, response.status, body?.field, body);
     }
     if (response.status === 204) return null;
     try {

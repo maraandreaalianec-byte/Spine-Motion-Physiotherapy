@@ -20,7 +20,7 @@ username, password = 'test_staff_' + secrets.token_hex(5), secrets.token_urlsafe
 created = call(owner, '/records/users', 'POST', dict(username=username, name='Fictional Staff',
     password=password, role='STAFF', active=True))
 staff = client()
-call(staff, '/login', 'POST', dict(username=username, password=password, portal='clinic'))
+helpers["activate_managed_account"](staff, username, password)
 try:
     patient_id = call(owner, '/records/patients', 'POST', dict(name='Fictional Permission Test Patient',
         birth_date='1999-01-01', mobile='09170000000', condition_name='Test only',

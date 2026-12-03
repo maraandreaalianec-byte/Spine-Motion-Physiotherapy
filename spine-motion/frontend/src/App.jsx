@@ -15,6 +15,7 @@ import Reports from './pages/Reports';
 import Profile from './pages/Profile';
 import AccountProfile from './pages/AccountProfile';
 import { Audit, Imports, StaffPermissions } from './pages/Admin';
+import UserManagement from './pages/UserManagement';
 import Auth from './pages/Auth';
 import { canView, canViewReports } from './services/permissions';
 export default function App() {
@@ -122,6 +123,7 @@ export default function App() {
                     : m === 'expenses' ? <Expenses user={user}/>
                     : m === 'recurring' ? <RecurringExpenses user={user}/>
                     : m === 'reminders' ? <Reminders user={user}/>
+                    : m === 'users' ? <UserManagement user={user} refreshAccount={refreshAccount}/>
                     : m === 'patients' && patient
                         ? <>
                             <AccountProfile user={user} onProfileUpdated={refreshAccount}/>

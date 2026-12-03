@@ -1,4 +1,5 @@
 // Run against a disposable clinic and a production frontend preview on loopback.
+const { finishManagedPassword } = require('./account-fixture.cjs');
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 
@@ -55,7 +56,7 @@ async function verify() {
         return response.json();
     }
 
-    async function login(username, password) {
+    async function login(username, password, managed = false) {
         const session = await open();
         const { page } = session;
         await page.goto('/');
@@ -64,6 +65,7 @@ async function verify() {
         await page.getByLabel('Username', { exact: true }).fill(username);
         await page.getByLabel('Password', { exact: true }).fill(password);
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        if (managed) await finishManagedPassword(page, password);
         await page.getByRole('heading', { name: 'Clinic Dashboard' }).waitFor();
         session.state.signedIn = true;
         return session;
@@ -117,7 +119,7 @@ async function verify() {
         const staffUser = 'qa-pay-staff-' + tag;
         await api(owner.context, '/records/users', 'POST', { username: staffUser, name: 'Fictional Payment Staff',
             password: testPassword, role: 'STAFF', active: true });
-        const staff = await login(staffUser, testPassword);
+        const staff = await login(staffUser, testPassword, true);
         const patient = await open();
         const patientId = (await api(patient.context, '/register', 'POST', { portal: 'patient', username: name, name,
             birth_date: '1999-01-01', mobile: '09170019101', password: testPassword, confirmPassword: testPassword,

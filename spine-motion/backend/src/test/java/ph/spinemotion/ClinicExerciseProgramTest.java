@@ -202,7 +202,7 @@ class ClinicExerciseProgramTest {
 
         @Override
         public <T> T queryForObject(@NonNull String sql, @NonNull Class<T> requiredType, Object @Nullable ... args) {
-            if (sql.contains("SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=?")) {
+            if (sql.contains("SELECT id,username,name,role,patient_id,active,clinical_notes_access,session_version,birth_date,sex,mobile,email,address FROM users WHERE id=?")) {
                 return null;
             }
             if (sql.contains("SELECT spine_motion.exercise_option_key(?)")) {

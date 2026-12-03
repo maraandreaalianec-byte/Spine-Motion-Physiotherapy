@@ -21,7 +21,8 @@ final class TreatmentNotes {
         SELECT n.id,n.patient_id,n.appointment_id,to_char(n.session_date,'YYYY-MM-DD') AS session_date,
                n.diagnosis,n.subjective,n.objective,n.assessment,n.treatment_performed,n.plan,
                to_char(n.next_session_date,'YYYY-MM-DD') AS next_session_date,n.program_id,
-               n.status,n.recorded_by,n.recorded_by_name,n.patient_summary,n.share_with_patient,
+               n.status,COALESCE(n.recorded_by,n.former_recorded_by) AS recorded_by,
+               n.recorded_by_name,n.patient_summary,n.share_with_patient,
                n.created_at AT TIME ZONE 'UTC' AS created_at,n.updated_at,n.finalized_at,p.name AS patient_name,
                COALESCE(n.appointment_time,a.visit_time)::text AS visit_time,
                COALESCE(n.appointment_type,a.visit_type) AS visit_type,
@@ -60,7 +61,7 @@ final class TreatmentNotes {
         return db.queryForList("""
             SELECT DISTINCT ON (n.appointment_id) n.id,n.appointment_id,n.status
             FROM notes n JOIN appointments a ON a.id=n.appointment_id AND a.patient_id=n.patient_id
-            ORDER BY n.appointment_id, (n.recorded_by IS NOT NULL) DESC, n.id
+            ORDER BY n.appointment_id, (COALESCE(n.recorded_by,n.former_recorded_by) IS NOT NULL) DESC, n.id
             """);
     }
 
@@ -103,6 +104,11 @@ final class TreatmentNotes {
     }
 
     long save(@Nullable Long noteId, Map<String, Object> input, Map<String, Object> actor, boolean historicalImport) {
+        return save(noteId, input, actor, historicalImport, false);
+    }
+
+    long save(@Nullable Long noteId, Map<String, Object> input, Map<String, Object> actor, boolean historicalImport,
+        boolean importDraft) {
         var previous = noteId == null ? Map.<String, Object>of() : lockNote(noteId);
         if (noteId != null) requireDraft(previous);
         long patientId = reference(input.get("patient_id"), "patient");
@@ -112,12 +118,12 @@ final class TreatmentNotes {
             || !Objects.equals(appointmentId, previous.get("appointment_id")))) {
             throw bad("A saved draft must remain linked to its original patient and appointment.");
         }
-        String status = historicalImport ? "Finalized" : text(input, "status", "Status", true, 10);
+        String status = importDraft ? "Draft" : historicalImport ? "Finalized" : text(input, "status", "Status", true, 10);
         if (!List.of("Draft", "Finalized").contains(status)) throw bad("Choose Draft or Finalized.");
         boolean finalized = status.equals("Finalized");
         boolean share = !historicalImport && Boolean.TRUE.equals(input.get("share_with_patient"));
         String summary = historicalImport ? "" : text(input, "patient_summary", "Patient-facing summary", share, 12000);
-        if (appointmentId == null && !historicalImport) throw bad("Select an appointment.");
+        if (appointmentId == null && (!historicalImport || importDraft)) throw bad("Select an appointment.");
 
         requiredRow(db.queryForList("SELECT id FROM patients WHERE id=? AND archived_at IS NULL FOR KEY SHARE", patientId),
             "Active patient record not found");
@@ -137,6 +143,7 @@ final class TreatmentNotes {
             if (historicalImport && !sessionDate.equals(date(input, "session_date", "Session date"))) {
                 throw bad("The imported session date must match the associated appointment.");
             }
+            if (importDraft && sessionDate.isAfter(LocalDate.now(MANILA))) throw bad("Enter a session date on or before today.");
             LocalTime time = LocalTime.parse(appointment.get("visit_time").toString());
             if (finalized && (!"Completed".equals(appointment.get("status"))
                 || LocalDateTime.of(sessionDate, time).isAfter(LocalDateTime.now(MANILA)))) {
@@ -162,12 +169,12 @@ final class TreatmentNotes {
         } else if (!input.containsKey("program_id") && previous.get("program_id") instanceof Long linkedId) {
             programId = linkedId;
         }
-        String diagnosis = text(input, "diagnosis", "Diagnosis / clinical impression", finalized, 255);
-        String subjective = text(input, "subjective", "Subjective", finalized, 12000);
-        String objective = text(input, "objective", "Objective", finalized, 12000);
-        String assessment = text(input, "assessment", "Assessment", finalized, 12000);
+        String diagnosis = text(input, "diagnosis", "Diagnosis / clinical impression", finalized || importDraft, 255);
+        String subjective = text(input, "subjective", "Subjective", finalized || importDraft, 12000);
+        String objective = text(input, "objective", "Objective", finalized || importDraft, 12000);
+        String assessment = text(input, "assessment", "Assessment", finalized || importDraft, 12000);
         String treatment = text(input, "treatment_performed", "Treatment performed", finalized && !historicalImport, 12000);
-        String plan = text(input, "plan", "Plan and recommendations", finalized, 12000);
+        String plan = text(input, "plan", "Plan and recommendations", finalized || importDraft, 12000);
         if (noteId == null) {
             return ((Number) requiredRow(db.queryForList("""
                 INSERT INTO notes(patient_id,appointment_id,session_date,diagnosis,subjective,objective,assessment,

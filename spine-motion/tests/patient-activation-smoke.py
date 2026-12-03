@@ -24,12 +24,8 @@ def verify():
     call(owner, '/records/users', 'POST', dict(username=staff_name, name='Fictional Staff',
                                              password=staff_password, role='STAFF', active=True))
 
-    def staff_login():
-        session = client()
-        call(session, '/login', 'POST', dict(username=staff_name, password=staff_password, portal='clinic'))
-        return session
-
-    staff = staff_login()
+    staff = client()
+    helpers["activate_managed_account"](staff, staff_name, staff_password)
     patient_name = "Fixture Dela Cruz-O'Neil Jr. " + suffix
     patient_record = dict(name='  ' + patient_name.replace('Dela Cruz', 'Dela   Cruz') + '  ',
                           birth_date='1991-06-10', sex='Other', mobile='09170001100',

@@ -1,4 +1,5 @@
 // Run against the production frontend and an isolated clinic database on loopback.
+const { finishManagedPassword } = require('./account-fixture.cjs');
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 
@@ -62,7 +63,7 @@ async function verify() {
         return result;
     }
 
-    async function login(username, password) {
+    async function login(username, password, managed = false) {
         const { session, page, markSignedIn } = await context();
         await page.goto('/');
         await page.getByRole('banner').getByRole('button', { name: 'Book an Appointment' }).click();
@@ -70,6 +71,7 @@ async function verify() {
         await page.getByLabel('Username', { exact: true }).fill(username);
         await page.getByLabel('Password', { exact: true }).fill(password);
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        if (managed) await finishManagedPassword(page, password);
         await page.getByRole('heading', { name: 'Clinic Dashboard' }).waitFor();
         markSignedIn();
         return { session, page };
@@ -140,7 +142,7 @@ async function verify() {
             username: 'qa-exercise-' + tag, name: 'Fictional QA Staff', role: 'STAFF', active: true,
             clinical_notes_access: true, password: staffPassword,
         });
-        const staff = await login('qa-exercise-' + tag, staffPassword);
+        const staff = await login('qa-exercise-' + tag, staffPassword, true);
         const staffPage = staff.page;
         await staffPage.goto('/programs');
         await assignment(staffPage);

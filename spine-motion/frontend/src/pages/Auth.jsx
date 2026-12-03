@@ -62,7 +62,7 @@ export default function Auth({ onLogin }) {
         let active = true;
         api('/activation').then(result => {
             if (active && result.activationRequired) {
-                setPortal('patient');
+                setPortal(result.role === 'OWNER' || result.role === 'STAFF' ? 'clinic' : 'patient');
                 setActivation(result);
                 setAuthOpen(true);
             }
@@ -188,17 +188,17 @@ export default function Auth({ onLogin }) {
                     <section className="entry-login entry-register" aria-labelledby="activation-heading">
                         <div className="entry-login-head">
                             <div className="entry-mini-art"><Portrait /></div>
-                            <span className="entry-eyebrow">PATIENT PORTAL</span>
+                            <span className="entry-eyebrow">{activation.role === 'STAFF' || activation.role === 'OWNER' ? 'CLINIC PORTAL' : 'PATIENT PORTAL'}</span>
                             <h1 id="activation-heading" tabIndex={-1} data-auth-focus>Create Your Password</h1>
                             <p>Welcome, {activation.name}!</p>
-                            <p className="muted">Create a personal password before accessing your patient account.</p>
+                            <p className="muted">Create a personal password before accessing your account.</p>
                         </div>
                         <form className="entry-form" onSubmit={completeActivation}>
                             {err && <p role="alert" className="error">{err}</p>}
-                            <label className="field">
+                            {activation.codeRequired !== false && <label className="field">
                                 Activation code
                                 <input name="code" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} required disabled={busy} />
-                            </label>
+                            </label>}
                             <div className="entry-form-row password-fields">
                                 <label className="field">
                                     New password
@@ -210,7 +210,7 @@ export default function Auth({ onLogin }) {
                                     <input name="confirmPassword" type={show ? 'text' : 'password'} autoComplete="new-password" required disabled={busy} />
                                 </label>
                             </div>
-                            <p className="muted" id="activation-password-rules">Use at least 12 characters. Both passwords must match and differ from 123456.</p>
+                            <p className="muted" id="activation-password-rules">Use at least 12 characters and choose a password different from your temporary password.</p>
                             <label className="entry-check">
                                 <input type="checkbox" checked={show} disabled={busy} onChange={event => setShow(event.target.checked)} />
                                 Show password

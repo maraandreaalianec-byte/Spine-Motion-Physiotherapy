@@ -4,6 +4,7 @@ import UserAvatar from '../components/UserAvatar';
 import { api } from '../services/api';
 import { getPasswordMatchState } from '../services/passwordMatch';
 import { formatAccountRole, profilePictureError } from '../services/profile';
+import { formatDateOfBirth } from '../services/dateFormatting';
 
 function VisibilityIcon({ visible }) {
     return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
@@ -174,8 +175,11 @@ export default function AccountProfile({ user, onProfileUpdated }) {
     const contactInformation = [
         ['Full Name', user.name || patientRecord?.name],
         ['Username', user.username],
-        ['Email Address', user.email || user.email_address || patientRecord?.email],
-        ['Contact Number', user.contact_number || user.phone || patientRecord?.mobile],
+        ['Email Address', patientRecord?.email || user.email || user.email_address],
+        ['Contact Number', patientRecord?.mobile || user.mobile || user.contact_number || user.phone],
+        ['Date of Birth', formatDateOfBirth(patientRecord?.birth_date || user.birth_date)],
+        ['Sex', patientRecord?.sex || user.sex],
+        ['Address', patientRecord?.address || user.address],
         ['Account Role', formatAccountRole(user.role)],
     ];
 

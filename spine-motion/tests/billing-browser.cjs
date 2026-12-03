@@ -1,4 +1,5 @@
 // Run only against the isolated clinic with a real PostgreSQL database.
+const { finishManagedPassword } = require('./account-fixture.cjs');
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 
@@ -51,7 +52,7 @@ async function verify() {
         return response.json();
     }
 
-    async function login(username, secret) {
+    async function login(username, secret, managed = false) {
         const session = await open();
         const { page } = session;
         await page.goto('/');
@@ -60,6 +61,7 @@ async function verify() {
         await page.getByLabel('Username', { exact: true }).fill(username);
         await page.getByLabel('Password', { exact: true }).fill(secret);
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        if (managed) await finishManagedPassword(page, secret);
         await page.getByRole('heading', { name: 'Clinic Dashboard' }).waitFor();
         session.signedIn();
         return session;
@@ -99,7 +101,7 @@ async function verify() {
         });
         const username = 'billing-browser-' + tag;
         await api(owner, '/records/users', 'POST', { username, name: 'Fictional QA Billing Staff', password, role: 'STAFF', active: true });
-        const staff = await login(username, password);
+        const staff = await login(username, password, true);
         const patient = await open();
         const registered = await api(patient, '/register', 'POST', { portal: 'patient', name: patientName, username: patientName,
             password, confirmPassword: password, birth_date: '1997-05-12', mobile: '09170019601', consent: true,

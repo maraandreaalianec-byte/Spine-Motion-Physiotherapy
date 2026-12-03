@@ -34,7 +34,7 @@ import { useData, Heading, Modal, Display, Status } from '../components/Common';
 const savedExerciseOption = '__saved_exercise__';
 const statusField = { key: 'status', label: 'Status', type: 'text' };
 const titles = {
-    patients: 'Register patient', services: 'Add service', appointments: 'Create appointment', bills: 'Create bill', payments: 'Record payment', notes: 'New session note', programs: 'Assign exercise', messages: 'Send message', income: 'Record income', categories: 'Add Category', users: 'Create account'
+    patients: 'Register patient', services: 'Add service', appointments: 'Create appointment', bills: 'Create bill', payments: 'Record payment', notes: 'New session note', programs: 'Assign exercise', messages: 'Send message', income: 'Record income', categories: 'Add Category'
 };
 export default function Records({ module, user, refreshAccess }) {
     const m = modules[module], patient = user.role === 'PATIENT', owner = user.role === 'OWNER';
@@ -73,7 +73,7 @@ export default function Records({ module, user, refreshAccess }) {
     const [incomeNotice, setIncomeNotice] = useState('');
     const [receiptView, setReceiptView] = useState(null);
     useEffect(() => {
-        if (!['bills', 'payments', 'patients', 'users', 'services', 'income', 'categories', 'recurring'].includes(module)) return undefined;
+        if (!['bills', 'payments', 'patients', 'services', 'income', 'categories', 'recurring'].includes(module)) return undefined;
         window.addEventListener('focus', refresh);
         return () => window.removeEventListener('focus', refresh);
     }, [module, refresh]);
@@ -174,12 +174,12 @@ export default function Records({ module, user, refreshAccess }) {
     const removingByArchive = module === 'patients' && patientAction === 'archive';
     const deletable = confirmDeletion
         ? !patient && canView(user, module)
-        : owner && !['users', 'bills', 'payments', 'messages', 'services'].includes(module);
+        : owner && !['bills', 'payments', 'messages', 'services'].includes(module);
     function begin(row) {
         setErr('');
         if (module === 'services') setServiceNotice('');
         if (module === 'income') setIncomeNotice('');
-        const next = row ? { ...row, password: '' } : Object.fromEntries(m.fields.map(f => [f.key, f.type === 'date' ? today() : f.type === 'checkbox' ? f.key === 'active' : f.type === 'select' ? f.ref.split(',')[0] : '']));
+        const next = row ? { ...row } : Object.fromEntries(m.fields.map(f => [f.key, f.type === 'date' ? today() : f.type === 'checkbox' ? f.key === 'active' : f.type === 'select' ? f.ref.split(',')[0] : '']));
         if (module === 'programs') {
             next.exercise_id = row?.exercise_id ? String(row.exercise_id) : row?.custom_exercise_name ? savedExerciseOption : '';
             next.custom_exercise_name = '';
@@ -253,6 +253,8 @@ export default function Records({ module, user, refreshAccess }) {
         if (canViewReceipts) setReceiptView({ paymentId, autoPrint });
     }
     let formFields = m.fields.filter(f => !(patient && ['patient_id', 'status', 'meeting_link'].includes(f.key)) && !(module === 'programs' && ['custom_exercise_name'].includes(f.key)));
+    const patientAwaitingDiagnosis = module === 'patients' && form?.id
+        && !records.find(row => row.id === form.id)?.condition_name;
     // Submit a new or edited record to the backend, then refresh the list.
     async function save(e) {
         e.preventDefault();
@@ -262,6 +264,7 @@ export default function Records({ module, user, refreshAccess }) {
         setErr('');
         try {
             let v = Object.fromEntries(formFields.map(f => [f.key, form[f.key]]));
+            if (patientAwaitingDiagnosis && !v.condition_name?.trim()) delete v.condition_name;
             if (module === 'recurring' && !v.category_id) throw new Error('Select an expense category from the search results.');
             if (module === 'income' && (paymentCents(v.amount) ?? 0n) <= 0n) {
                 throw new Error('Enter an amount greater than zero with up to two decimal places.');
@@ -575,9 +578,9 @@ export default function Records({ module, user, refreshAccess }) {
                                 : module === 'income' && f.key === 'payment_method' ? (r.payment_method ? paymentMethodLabel(r.payment_method) : '—')
                                 : module === 'categories' && f.key === 'status' ? <Status value={expenseCategoryStatus(r)}/>
                                 : module === 'services' && f.key === 'status' ? <Status value={r.active ? 'Active' : 'Inactive'}/>
-                                : f.key === 'name' && (module === 'patients' || module === 'users')
+                                : f.key === 'name' && module === 'patients'
                                 ? <span className="avatar-name"><UserAvatar user={r}
-                                    accountId={module === 'users' ? r.id : r.profile_user_id} size="message"/>{r.name}</span>
+                                    accountId={r.profile_user_id} size="message"/>{r.name}</span>
                                 : module === 'appointments' && f.key === 'visit_date'
                                 ? formatAppointmentDate(r[f.key])
                                 : module === 'appointments' && f.key === 'visit_time'
@@ -724,7 +727,6 @@ export default function Records({ module, user, refreshAccess }) {
             </section>}
             <div className={module === 'appointments' ? 'formgrid appointment-formgrid' : 'formgrid'}>
                 {formFields.map(f => {
-        if (f.key === 'clinical_notes_access' && form.role !== 'STAFF') return null;
         if (module === 'appointments' && f.key === 'meeting_link' && form.visit_type !== 'Online') return null;
         if (module === 'recurring' && f.key === 'category_id') return <ExpenseCategoryPicker key={f.key}
             categories={refs.categories || []} value={form.category_id} keepCategoryId={editSnapshot.current?.category_id}
@@ -893,7 +895,7 @@ export default function Records({ module, user, refreshAccess }) {
                         /> : <input
                             id={f.key}
                             type={f.type}
-                            required={f.required || f.key === 'password' && !form.id}
+                            required={f.required && !(f.key === 'condition_name' && patientAwaitingDiagnosis)}
                             placeholder={f.key === 'suggested_duration' ? 'e.g. 10 seconds per side'
                                 : f.key === 'suggested_frequency' ? 'e.g. Once daily' : undefined}
                             maxLength={module === 'programs' && f.key === 'repetitions' ? 100 : undefined}

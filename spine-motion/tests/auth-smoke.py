@@ -30,6 +30,13 @@ def call(browser, path, method='GET', data=None, expected=200):
     assert status == expected, f'{path}: expected {expected}, received {status}: {body[:200]}'
     return json.loads(body) if body else None
 
+def activate_managed_account(browser, username, temporary_password, password=None):
+    result = call(browser, '/login', 'POST', dict(username=username, password=temporary_password, portal='clinic'))
+    assert result['activationRequired'] and not result['codeRequired']
+    password = password or secrets.token_urlsafe(24)
+    call(browser, '/activation', 'POST', dict(password=password, confirmPassword=password))
+    return password
+
 if __name__ == '__main__':
     print('This creates a fictional patient in the configured database.')
     if input('Confirm this is a disposable test database (yes): ') != 'yes':

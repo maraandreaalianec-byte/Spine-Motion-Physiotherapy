@@ -41,7 +41,8 @@ def verify():
     staff_name = 'qa-billing-staff-' + tag
     call(owner, '/records/users', 'POST', dict(username=staff_name, name='QA Billing Staff', role='STAFF',
         active=True, password=staff_password))
-    staff = login(staff_name, staff_password)
+    staff = client()
+    helper["activate_managed_account"](staff, staff_name, staff_password)
     original = call(owner, '/permissions/staff')
     policy = dict(original, appointments='edit', bills='edit', payments='edit', services='view', patients='view')
 

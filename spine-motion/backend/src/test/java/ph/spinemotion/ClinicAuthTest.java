@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ClinicAuthTest {
     private static final String USER_LOOKUP = "SELECT * FROM users WHERE lower(username)=lower(?)";
     private static final String ACTOR_LOOKUP =
-        "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
+        "SELECT id,username,name,role,patient_id,active,clinical_notes_access,session_version,birth_date,sex,mobile,email,address FROM users WHERE id=? AND NOT must_change_password";
     private static final String PATIENT_LOOKUP = "SELECT p.*, patient_user.id AS profile_user_id";
     private static final String PASSWORD_LOOKUP = "SELECT password_hash FROM users WHERE id=? FOR UPDATE";
     private static final String PROFILE_PICTURE_LOOKUP =

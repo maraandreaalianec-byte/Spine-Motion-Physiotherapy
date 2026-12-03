@@ -46,7 +46,8 @@ def verify():
         password = secrets.token_urlsafe(24)
         staff_id = call(owner, '/records/users', 'POST', dict(username=staff_user, name=staff_user,
             password=password, role='STAFF', active=True))['id']
-        staff = login(staff_user, password)
+        staff = client()
+        helpers["activate_managed_account"](staff, staff_user, password)
         exercise = call(owner, '/records/exercises', 'POST', dict(name='Fictional QA exercise ' + tag,
             category='Fixture', instructions='Fictional data'))['id']
         values = dict(patient_id=patient_id, name=names[0], exercise_id=exercise, sets=3, repetitions=5,

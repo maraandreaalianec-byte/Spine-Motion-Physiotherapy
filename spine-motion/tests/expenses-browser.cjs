@@ -256,6 +256,7 @@ async function verify() {
         await api(owner, '/permissions/staff', 'PUT', { ...policy, expenses: 'edit', categories: 'view', recurring: 'view' });
         await api(owner, '/records/users', 'POST', { username: 'qa-expense-' + tag, name: 'Fictional Staff', role: 'STAFF', active: true, password });
         await api(staff, '/login', 'POST', { portal: 'clinic', username: 'qa-expense-' + tag, password });
+        await api(staff, '/activation', 'POST', { password: password + ' changed', confirmPassword: password + ' changed' });
         await api(patient, '/register', 'POST', { portal: 'patient', username: 'Expense QA ' + tag, name: 'Expense QA ' + tag,
             password, confirmPassword: password, birth_date: '1996-10-05', mobile: '09170019341', consent: true, condition_name: 'Fictional' });
         const catalog = await api(owner, categories);

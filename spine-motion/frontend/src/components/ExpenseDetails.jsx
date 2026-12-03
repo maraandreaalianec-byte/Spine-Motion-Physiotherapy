@@ -61,6 +61,7 @@ export default function ExpenseDetails({ expenseId, preview, setPreview, close }
             <div className="expense-total"><span>Total Expense</span><strong>{receiptMoney(row.amount)}</strong></div>
             <section className="finance-overlay-section" aria-labelledby="expense-document">
                 <h3 id="expense-document">Supporting Document</h3>
+                {row.source_receipt_name && <p className="muted">Source receipt reference {row.source_receipt_name}</p>}
                 {row.has_receipt ? <>
                     <FinanceDetails values={[
                         ['Filename', row.receipt_name], ...(row.receipt_type ? [['File type', row.receipt_type]] : []),

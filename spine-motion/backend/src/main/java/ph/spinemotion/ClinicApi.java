@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.*;
@@ -46,6 +47,9 @@ public class ClinicApi {
     private static final String TEMPORARY_PATIENT_PASSWORD = "123456";
     private static final String ACTIVATION_USER = "activationUser";
     private static final String ACTIVATION_DEADLINE = "activationDeadline";
+    private static final String SESSION_VERSION = "sessionVersion";
+    private static final List<String> ACCOUNT_PROFILE_FIELDS =
+        List.of("birth_date", "sex", "mobile", "email", "address");
     private static final long MAX_PROFILE_PICTURE_BYTES = 5L * 1024 * 1024;
     private static final SecureRandom ACTIVATION_RANDOM = new SecureRandom();
     private final JdbcTemplate db;
@@ -112,13 +116,15 @@ public class ClinicApi {
     Map<String, Object> actor(HttpServletRequest req) {
         var s = req.getSession(false);
         if (s == null || s.getAttribute("uid") == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Please sign in");
-        var rows = db.queryForList("SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password", s.getAttribute("uid"));
-        if (rows.isEmpty() || !truth(rows.get(0).get("active"))) {
+        var rows = db.queryForList("SELECT id,username,name,role,patient_id,active,clinical_notes_access,session_version,birth_date,sex,mobile,email,address FROM users WHERE id=? AND NOT must_change_password", s.getAttribute("uid"));
+        if (rows.isEmpty() || !truth(rows.get(0).get("active"))
+            || sessionVersion(rows.get(0).get("session_version")) != sessionVersion(s.getAttribute(SESSION_VERSION))) {
             s.invalidate();
             SecurityContextHolder.clearContext();
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Your session is no longer valid. Please sign in.");
         }
         var user = new LinkedHashMap<>(rows.get(0));
+        user.remove("session_version");
         if ("STAFF".equals(user.get("role"))) {
             user.put("permissions", staffPermissions());
         }
@@ -210,10 +216,15 @@ public class ClinicApi {
     }
 
     // Rotate the session on authentication and explicitly persist Spring Security's context.
-    private Map<String, Object> startSession(HttpServletRequest req, @NonNull HttpServletResponse response, Object uid) {
+    private long sessionVersion(Object value) {
+        return value instanceof Number number ? number.longValue() : 0;
+    }
+
+    private Map<String, Object> startSession(HttpServletRequest req, @NonNull HttpServletResponse response, Object uid, long version) {
         var previous = req.getSession(false);
         if (previous != null) previous.invalidate();
         req.getSession(true).setAttribute("uid", uid);
+        req.getSession().setAttribute(SESSION_VERSION, version);
         var user = actor(req);
         var authentication = UsernamePasswordAuthenticationToken.authenticated(
             Objects.requireNonNull(user.get("username")), null,
@@ -247,13 +258,15 @@ public class ClinicApi {
             log(u, "LOGIN_PORTAL_MISMATCH", "users", id(u.get("id")), null, null);
             return ResponseEntity.status(403).body(Map.of("message", "This account belongs to a different portal. Change account type and try again."));
         }
+        long version = sessionVersion(u.get("session_version"));
         if (truth(u.get("must_change_password"))) {
-            if (!patientAccount || u.get("patient_id") == null) throw denied();
+            if (!pendingActivation(u)) throw denied();
             var previous = req.getSession(false);
             if (previous != null) previous.invalidate();
             SecurityContextHolder.clearContext();
             var activation = req.getSession(true);
             activation.setAttribute(ACTIVATION_USER, u.get("id"));
+            activation.setAttribute(SESSION_VERSION, version);
             activation.setAttribute(ACTIVATION_DEADLINE, Instant.now().plus(Duration.ofMinutes(15)));
             activation.setMaxInactiveInterval(15 * 60);
             log(u, "START_ACTIVATION", "users", id(u.get("id")), null, null);
@@ -261,7 +274,7 @@ public class ClinicApi {
         }
         db.update("UPDATE users SET failed_attempts=0,locked_until=NULL WHERE id=?", u.get("id"));
         log(u, "LOGIN", "users", id(u.get("id")), null, null);
-        return ResponseEntity.ok(startSession(req, response, u.get("id")));
+        return ResponseEntity.ok(startSession(req, response, u.get("id"), version));
     }
 
     @PostMapping("/register")
@@ -325,16 +338,28 @@ public class ClinicApi {
             log(Map.of("username", username), "LOGIN", "users", newUid, null, null);
             return newUid;
         });
-        return ResponseEntity.ok(startSession(req, response, uid));
+        return ResponseEntity.ok(startSession(req, response, uid, 0));
     }
 
     private boolean pendingPatientAccount(Map<String, Object> user) {
-        return "PATIENT".equals(user.get("role")) && truth(user.get("active"))
+        return truth(user.get("active")) && hasLegacyPatientActivation(user);
+    }
+
+    private boolean hasLegacyPatientActivation(Map<String, Object> user) {
+        return !truth(user.get("managed_password_reset")) && "PATIENT".equals(user.get("role"))
             && truth(user.get("must_change_password")) && user.get("patient_id") != null;
     }
 
+    private boolean pendingActivation(Map<String, Object> user) {
+        return pendingPatientAccount(user) || (truth(user.get("managed_password_reset"))
+            && truth(user.get("active")) && truth(user.get("must_change_password")));
+    }
+
     private Map<String, Object> activationPrompt(Map<String, Object> user) {
-        return Map.of("activationRequired", true, "name", user.get("name"));
+        if (!truth(user.get("managed_password_reset"))) {
+            return Map.of("activationRequired", true, "name", user.get("name"));
+        }
+        return Map.of("activationRequired", true, "name", user.get("name"), "role", user.get("role"), "codeRequired", false);
     }
 
     private @Nullable Object activationUser(HttpServletRequest request) {
@@ -348,8 +373,12 @@ public class ClinicApi {
     public Map<String, Object> activationStatus(HttpServletRequest request) {
         Object uid = activationUser(request);
         if (uid != null) {
-            var users = db.queryForList("SELECT name,active,role,patient_id,must_change_password FROM users WHERE id=?", uid);
-            if (!users.isEmpty() && pendingPatientAccount(users.get(0))) return activationPrompt(users.get(0));
+            var users = db.queryForList("SELECT name,active,role,patient_id,must_change_password,managed_password_reset,session_version FROM users WHERE id=?", uid);
+            if (!users.isEmpty() && pendingActivation(users.get(0))
+                && sessionVersion(users.get(0).get("session_version")) == sessionVersion(request.getSession().getAttribute(SESSION_VERSION))) {
+                return activationPrompt(users.get(0));
+            }
+            request.getSession().invalidate();
         }
         return Map.of("activationRequired", false);
     }
@@ -369,41 +398,52 @@ public class ClinicApi {
         if (!(input.get("password") instanceof String password)) throw bad("New password is required");
         validatePassword(password);
         if (!password.equals(input.get("confirmPassword"))) throw bad("Passwords do not match");
-        String code = requiredText(input, "code", "Activation code");
+        long version = sessionVersion(request.getSession().getAttribute(SESSION_VERSION));
         // A rejected attempt must commit its lockout counter before returning the error.
         var error = tx.execute(status -> {
             var users = db.queryForList("""
                 SELECT id,username,active,role,patient_id,must_change_password,activation_code_hash,
+                    managed_password_reset,session_version,password_hash,
                     locked_until,locked_until>CURRENT_TIMESTAMP AS locked,
                     activation_expires_at>CURRENT_TIMESTAMP AS code_valid
                 FROM users WHERE id=? FOR UPDATE
                 """, uid);
-            if (users.isEmpty() || !pendingPatientAccount(users.get(0))) {
+            if (users.isEmpty() || !pendingActivation(users.get(0))
+                || sessionVersion(users.get(0).get("session_version")) != version) {
                 return activationError(HttpStatus.UNAUTHORIZED, "Activation session expired. Sign in again.");
             }
             var user = users.get(0);
             if (truth(user.get("locked"))) {
                 return activationError(HttpStatus.TOO_MANY_REQUESTS, "Account temporarily locked. Try again later.");
             }
-            if (!truth(user.get("code_valid")) || !(user.get("activation_code_hash") instanceof byte[] hash)) {
-                return activationError(HttpStatus.GONE, "Activation code expired. Contact the clinic for a replacement.");
-            }
-            if (!code.matches("[A-Za-z0-9_-]{32}") || !MessageDigest.isEqual(hash, activationHash(code))) {
-                if (user.get("locked_until") != null) {
-                    db.update("UPDATE users SET failed_attempts=0,locked_until=NULL WHERE id=?", uid);
+            if (!truth(user.get("managed_password_reset"))) {
+                String code = requiredText(input, "code", "Activation code");
+                if (!truth(user.get("code_valid")) || !(user.get("activation_code_hash") instanceof byte[] hash)) {
+                    return activationError(HttpStatus.GONE, "Activation code expired. Contact the clinic for a replacement.");
                 }
-                failedAuthentication(user, "ACTIVATION_FAILED");
-                return activationError(HttpStatus.BAD_REQUEST, "Activation code is incorrect.");
+                if (!code.matches("[A-Za-z0-9_-]{32}") || !MessageDigest.isEqual(hash, activationHash(code))) {
+                    if (user.get("locked_until") != null) {
+                        db.update("UPDATE users SET failed_attempts=0,locked_until=NULL WHERE id=?", uid);
+                    }
+                    failedAuthentication(user, "ACTIVATION_FAILED");
+                    return activationError(HttpStatus.BAD_REQUEST, "Activation code is incorrect.");
+                }
+            }
+            if (enc.matches(password, Objects.toString(user.get("password_hash"), ""))) {
+                return activationError(HttpStatus.BAD_REQUEST, "Choose a password different from the temporary password.");
             }
             db.update("""
                 UPDATE users SET password_hash=?,must_change_password=false,password_changed_at=CURRENT_TIMESTAMP,
-                    activation_code_hash=NULL,activation_expires_at=NULL,failed_attempts=0,locked_until=NULL WHERE id=?
+                    managed_password_reset=false,activation_code_hash=NULL,activation_expires_at=NULL,
+                    failed_attempts=0,locked_until=NULL WHERE id=?
                 """, enc.encode(password), uid);
-            log(user, "ACTIVATE_PATIENT_ACCOUNT", "users", id(uid), null, null);
+            log(user, truth(user.get("managed_password_reset")) ? "CHANGE_TEMPORARY_PASSWORD" : "ACTIVATE_PATIENT_ACCOUNT",
+                "users", id(uid), null, null);
             log(user, "LOGIN", "users", id(uid), null, null);
             return null;
         });
-        return error != null ? error : ResponseEntity.ok(startSession(request, response, uid));
+        if (error != null && error.getStatusCode().value() == 401) request.getSession().invalidate();
+        return error != null ? error : ResponseEntity.ok(startSession(request, response, uid, version));
     }
 
     private ResponseEntity<Map<String, String>> activationError(HttpStatus status, String message) {
@@ -645,7 +685,7 @@ public class ClinicApi {
             FROM reminders WHERE channel='In-App'
             """;
         case "users" -> """
-            SELECT u.id,u.username,u.name,u.role,u.patient_id,u.active,u.clinical_notes_access,u.created_at,
+            SELECT u.id,u.username,u.name,u.role,u.patient_id,u.active,u.clinical_notes_access,u.created_at,u.must_change_password,
                    picture.updated_at AS profile_picture_updated_at
             FROM users u LEFT JOIN user_profile_pictures picture ON picture.user_id=u.id
             """;
@@ -661,7 +701,7 @@ public class ClinicApi {
         case "expenses" -> """
             SELECT e.id,e.category_id,e.description,e.payee,e.amount,e.transaction_date,
                    e.payment_method,e.reference_no,e.notes,e.created_at,e.updated_at,e.recurring_id,e.recurring_due_date,
-                   c.name AS category_name,COALESCE(r.file_name,e.receipt_name) AS receipt_name,
+                   c.name AS category_name,COALESCE(r.file_name,e.receipt_name) AS receipt_name,e.source_receipt_name,
                    r.expense_id IS NOT NULL AS has_receipt,r.content_type AS receipt_type,
                    octet_length(r.content) AS receipt_size,r.uploaded_at AS receipt_uploaded_at
             FROM expenses e JOIN categories c ON c.id=e.category_id
@@ -730,7 +770,8 @@ public class ClinicApi {
         String sql = """
             SELECT m.id,m.patient_id,
                    CASE WHEN m.deleted_at IS NULL THEN m.message ELSE 'This message was deleted.' END AS message,
-                   m.sender,m.sender_id,COALESCE(sender_user.name,m.sender) AS sender_name,sender_user.role AS sender_role,
+                   m.sender,m.sender_id,COALESCE(sender_user.name,m.former_sender_name,m.sender) AS sender_name,
+                   COALESCE(sender_user.role,m.former_sender_role) AS sender_role,
                    sender_picture.updated_at AS sender_profile_picture_updated_at,
                    m.created_at AT TIME ZONE 'UTC' AS created_at,
                    m.delivered_at,m.seen_at,m.sender_side,m.revision,m.edited_at,m.deleted_at,
@@ -829,6 +870,222 @@ public class ClinicApi {
         var income = financeDates(row(incomeQuery(a) + " WHERE i.id=?", incomeId));
         log(a, "READ", "income", incomeId, null, null);
         return income;
+    }
+
+    @GetMapping("/records/users/{accountId}")
+    public Map<String, Object> accountDetails(@PathVariable long accountId, HttpServletRequest request) {
+        access("users", actor(request), false);
+        var account = new LinkedHashMap<>(row("""
+            SELECT u.id,u.username,u.name,u.role,u.patient_id,u.active,u.clinical_notes_access,u.created_at,
+                   u.must_change_password,(u.must_change_password AND NOT u.managed_password_reset) AS legacy_activation_pending,
+                   picture.updated_at AS profile_picture_updated_at,
+                   p.name AS patient_name,p.archived_at AS patient_archived_at,p.consent,p.consent_date,
+                   CASE WHEN p.id IS NULL THEN u.birth_date ELSE p.birth_date END AS birth_date,
+                   CASE WHEN p.id IS NULL THEN u.sex ELSE p.sex END AS sex,
+                   CASE WHEN p.id IS NULL THEN u.mobile ELSE p.mobile END AS mobile,
+                   CASE WHEN p.id IS NULL THEN u.email ELSE p.email END AS email,
+                   CASE WHEN p.id IS NULL THEN u.address ELSE p.address END AS address
+            FROM users u LEFT JOIN patients p ON p.id=u.patient_id
+            LEFT JOIN user_profile_pictures picture ON picture.user_id=u.id WHERE u.id=?
+            """, accountId));
+        if ("STAFF".equals(account.get("role"))) account.put("permissions", staffPermissions());
+        return account;
+    }
+
+    private Map<String, Object> accountAdministrator(HttpServletRequest request) {
+        access("users", actor(request), true);
+        // Serialize account administration, then recheck the actor after waiting for the lock.
+        db.queryForList("SELECT pg_advisory_xact_lock(40522, 1)");
+        var administrator = actor(request);
+        access("users", administrator, true);
+        return administrator;
+    }
+
+    private Map<String, Object> accountValues(Map<String, Object> input, boolean create) {
+        for (String key : List.of("active", "clinical_notes_access", "consent", "create_patient")) {
+            if (input.containsKey(key) && !(input.get(key) instanceof Boolean)) throw bad("Invalid " + key.replace('_', ' '));
+        }
+        if (input.get("password") != null && !(input.get("password") instanceof String)) throw bad("Invalid temporary password");
+        var values = clean("users", input, create);
+        if (values.get("name") instanceof String name) values.put("name", normalizePatientName(name));
+        if (values.get("birth_date") instanceof LocalDate birth && birth.getYear() < 1) {
+            throw bad("Enter a valid date of birth.");
+        }
+        if (values.get("consent_date") instanceof LocalDate consent
+            && (consent.getYear() < 1 || consent.isAfter(LocalDate.now(CLINIC_TIME_ZONE)))) {
+            throw bad("Enter a valid consent date that is today or earlier.");
+        }
+        if (values.get("patient_id") instanceof Long patientId && patientId < 1) throw bad("Select an existing patient record.");
+        return values;
+    }
+
+    private Map<String, Object> createAccount(Map<String, Object> input, Map<String, Object> administrator) {
+        var values = accountValues(input, true);
+        String generatedPassword = null;
+        if (!values.containsKey("password_hash")) {
+            generatedPassword = newActivationCode();
+            values.put("password_hash", enc.encode(generatedPassword));
+        }
+        values.put("must_change_password", true);
+        values.put("managed_password_reset", true);
+        values.putIfAbsent("active", true);
+        prepareAccountProfile(values, Map.of(), truth(input.get("create_patient")), administrator);
+
+        long accountId;
+        try {
+            accountId = insert("users", values);
+        } catch (DuplicateKeyException error) {
+            throw accountIdentityConflict(error);
+        }
+        log(administrator, "CREATE", "users", accountId, null, safe(values));
+        return generatedPassword == null ? Map.of("id", accountId)
+            : Map.of("id", accountId, "temporaryPassword", generatedPassword);
+    }
+
+    private Map<String, Boolean> editAccount(long accountId, Map<String, Object> input, Map<String, Object> administrator) {
+        var values = accountValues(input, false);
+        var currentLink = row("SELECT patient_id FROM users WHERE id=?", accountId).get("patient_id");
+        db.queryForList("SELECT id FROM patients WHERE id IN (?,?) ORDER BY id FOR UPDATE",
+            currentLink, values.get("patient_id"));
+        var previous = row("SELECT * FROM users WHERE id=? FOR UPDATE", accountId);
+        Object nextRole = values.getOrDefault("role", previous.get("role"));
+        boolean roleChanged = !Objects.equals(nextRole, previous.get("role"));
+        boolean nextActive = truth(values.getOrDefault("active", previous.get("active")));
+        boolean activeChanged = nextActive != truth(previous.get("active"));
+        boolean passwordReset = values.containsKey("password_hash");
+        if (id(administrator.get("id")) == accountId && (roleChanged || activeChanged || passwordReset)) {
+            throw bad("Use Account Profile to change your own password. Your own role and status cannot be changed here.");
+        }
+        if ("OWNER".equals(previous.get("role")) && (roleChanged || activeChanged || passwordReset)) {
+            requireRemainingOwner(accountId, roleChanged, !"OWNER".equals(nextRole) || !nextActive || passwordReset);
+        }
+        if (hasLegacyPatientActivation(previous) && (passwordReset || roleChanged || truth(input.get("create_patient"))
+            || (values.containsKey("patient_id") && !Objects.equals(values.get("patient_id"), previous.get("patient_id"))))) {
+            throw bad("Complete the Patient Records activation before changing this account’s credentials, role, or patient link.");
+        }
+        prepareAccountProfile(values, previous, truth(input.get("create_patient")), administrator);
+        if (passwordReset) {
+            if (enc.matches(input.get("password").toString(), Objects.toString(previous.get("password_hash"), ""))) {
+                throw bad("Choose a different temporary password for this reset.");
+            }
+            values.put("must_change_password", true);
+            values.put("managed_password_reset", true);
+            values.put("activation_code_hash", null);
+            values.put("activation_expires_at", null);
+            values.put("failed_attempts", 0);
+            values.put("locked_until", null);
+            values.put("password_changed_at", OffsetDateTime.now(ZoneOffset.UTC));
+        }
+        if (passwordReset || roleChanged || activeChanged
+            || !Objects.equals(values.getOrDefault("patient_id", previous.get("patient_id")), previous.get("patient_id"))) {
+            values.put("session_version", sessionVersion(previous.get("session_version")) + 1);
+        }
+        try {
+            update("users", accountId, values);
+        } catch (DuplicateKeyException error) {
+            throw accountIdentityConflict(error);
+        }
+        var result = new LinkedHashMap<>(previous);
+        result.putAll(values);
+        log(administrator, passwordReset ? "RESET_PASSWORD" : "UPDATE", "users", accountId, safe(previous), safe(result));
+        return Map.of("ok", true);
+    }
+
+    private ResponseStatusException accountIdentityConflict(DuplicateKeyException error) {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "That username is already in use. Choose a different username.", error);
+    }
+
+    private void prepareAccountProfile(Map<String, Object> account, Map<String, Object> previous, boolean createPatient,
+        Map<String, Object> administrator) {
+        Object role = account.getOrDefault("role", previous.get("role"));
+        if (!"STAFF".equals(role)) account.put("clinical_notes_access", false);
+        var profile = new LinkedHashMap<String, Object>();
+        for (String field : List.of("consent", "consent_date")) {
+            if (account.containsKey(field)) profile.put(field, account.remove(field));
+        }
+        if (!"PATIENT".equals(role)) {
+            if (previous.get("patient_id") != null) {
+                var patient = row("SELECT * FROM patients WHERE id=?", previous.get("patient_id"));
+                for (String key : ACCOUNT_PROFILE_FIELDS) {
+                    if (!account.containsKey(key)) account.put(key, patient.get(key));
+                }
+            }
+            account.put("patient_id", null);
+            return;
+        }
+
+        for (String field : ACCOUNT_PROFILE_FIELDS) {
+            if (account.containsKey(field)) profile.put(field, account.remove(field));
+        }
+        if (account.containsKey("name")) profile.put("name", account.get("name"));
+        Object patientId = account.getOrDefault("patient_id", previous.get("patient_id"));
+        if (createPatient) {
+            if (previous.get("patient_id") != null || patientId != null) {
+                throw bad("Choose either a new patient record or an existing patient record.");
+            }
+            profile.putIfAbsent("name", previous.get("name"));
+            if (profile.get("birth_date") == null) throw bad("Date of birth is required for a new patient record.");
+            if (profile.get("mobile") == null) throw bad("Mobile number is required for a new patient record.");
+            requirePatientConsent(profile);
+            lockPatientRegistration(profile);
+            long newPatientId = insert("patients", profile);
+            account.put("patient_id", newPatientId);
+            log(administrator, "CREATE", "patients", newPatientId, null, safe(profile));
+            return;
+        }
+        if (patientId == null) throw bad("Link an existing patient record or choose to create a new patient record.");
+
+        var patient = row("SELECT * FROM patients WHERE id=? FOR UPDATE", patientId);
+        boolean newLink = !Objects.equals(patientId, previous.get("patient_id"));
+        if (newLink && patient.get("archived_at") != null) throw bad("Select an active patient record.");
+        if (newLink && counted("SELECT COUNT(*) FROM users WHERE patient_id=?", patientId) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "That patient record already has a login account.");
+        }
+        profile.entrySet().removeIf(field -> Objects.equals(patient.get(field.getKey()), field.getValue())
+            || (field.getValue() instanceof LocalDate date && patient.get(field.getKey()) instanceof java.sql.Date saved
+                && saved.toLocalDate().equals(date)));
+        if (!profile.isEmpty() && patient.get("archived_at") != null) {
+            throw bad("An archived patient record cannot be changed here.");
+        }
+        var merged = new LinkedHashMap<>(patient);
+        merged.putAll(profile);
+        if (newLink || profile.keySet().stream().anyMatch(Set.of("consent", "consent_date", "birth_date")::contains)) {
+            requirePatientConsent(merged);
+        }
+        if (merged.get("birth_date") == null || merged.get("mobile") == null) {
+            throw bad("The patient record requires a date of birth and mobile number.");
+        }
+        if (profile.keySet().stream().anyMatch(Set.of("name", "birth_date", "mobile", "email")::contains)) {
+            lockPatientRegistration(merged, id(patientId));
+        }
+        if (!profile.isEmpty()) {
+            update("patients", id(patientId), profile);
+            log(administrator, "UPDATE", "patients", id(patientId), safe(patient), safe(merged));
+        }
+        account.put("name", merged.get("name"));
+        account.put("patient_id", patientId);
+    }
+
+    private void requirePatientConsent(Map<String, Object> profile) {
+        if (!truth(profile.get("consent"))) throw bad("Privacy consent is required for patient accounts.");
+        LocalDate consentDate = localDate(profile.get("consent_date"));
+        if (consentDate == null) throw bad("Enter the date privacy consent was given.");
+        LocalDate birthDate = localDate(profile.get("birth_date"));
+        if ((birthDate != null && consentDate.isBefore(birthDate)) || consentDate.isAfter(LocalDate.now(CLINIC_TIME_ZONE))) {
+            throw bad("Consent date must be between the patient's birth date and today.");
+        }
+    }
+
+    private void requireRemainingOwner(long accountId, boolean losingOwner, boolean losingAvailableOwner) {
+        if (losingOwner && counted("SELECT COUNT(*) FROM users WHERE role='OWNER' AND id<>?", accountId) == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The last Owner account must be retained.");
+        }
+        if (losingAvailableOwner && counted("""
+            SELECT COUNT(*) FROM users WHERE role='OWNER' AND active AND NOT must_change_password
+                AND password_hash IS NOT NULL AND id<>?
+            """, accountId) == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "At least one active Owner with a completed password setup is required.");
+        }
     }
 
     @GetMapping("/records/payments/{paymentId}/receipt")
@@ -1433,6 +1690,8 @@ public class ClinicApi {
         m.remove("locked_until");
         m.remove("activation_code_hash");
         m.remove("activation_expires_at");
+        m.remove("session_version");
+        m.remove("managed_password_reset");
         m.remove("request_hash");
         return m;
     }
@@ -1444,23 +1703,31 @@ public class ClinicApi {
     }
 
     private void lockPatientRegistration(Map<String, Object> patient) {
+        lockPatientRegistration(patient, null);
+    }
+
+    private void lockPatientRegistration(Map<String, Object> patient, @Nullable Long existingId) {
         // Serialize registration for the same date of birth before checking matching identities.
         db.queryForList("SELECT pg_advisory_xact_lock(40521, CAST(? AS date) - DATE '1900-01-01')",
             patient.get("birth_date"));
+        if (matchingPatient(patient, existingId).isPresent()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "A matching patient record already exists. Contact the clinic if you need help accessing it.");
+        }
+    }
+
+    private Optional<Object> matchingPatient(Map<String, Object> patient, @Nullable Long existingId) {
         String digits = patient.get("mobile").toString().replaceAll("[^0-9]", "");
         var duplicate = db.queryForList("""
             SELECT id FROM patients
             WHERE lower(btrim(regexp_replace(name, '[[:space:]]+', ' ', 'g')))=lower(?)
-              AND birth_date=?
+              AND birth_date=? AND id IS DISTINCT FROM ?
               AND (right(regexp_replace(mobile, '[^0-9]', '', 'g'), 10)=?
                    OR lower(NULLIF(btrim(email), ''))=lower(?))
             LIMIT 1
-            """, normalizePatientName(patient.get("name").toString()), patient.get("birth_date"),
-            digits.substring(digits.length() - 10), patient.get("email"));
-        if (!duplicate.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                "A matching patient record already exists. Contact the clinic if you need help accessing it.");
-        }
+            """, normalizePatientName(patient.get("name").toString()), patient.get("birth_date"), existingId,
+            digits.substring(Math.max(0, digits.length() - 10)), patient.get("email"));
+        return duplicate.stream().findFirst().map(row -> row.get("id"));
     }
 
     private String newActivationCode() {
@@ -1483,25 +1750,36 @@ public class ClinicApi {
     }
 
     private Map<String, Object> provisionPatientAccount(long patientId, String name, Map<String, Object> actor) {
+        return provisionPatientAccount(patientId, name, actor, false);
+    }
+
+    private Map<String, Object> provisionPatientAccount(long patientId, String name, Map<String, Object> actor, boolean managed) {
         String base = normalizePatientName(name);
-        String passwordHash = enc.encode(TEMPORARY_PATIENT_PASSWORD);
-        String code = newActivationCode();
-        byte[] codeHash = activationHash(code);
+        String temporaryPassword = managed ? newActivationCode() : TEMPORARY_PATIENT_PASSWORD;
+        String passwordHash = enc.encode(temporaryPassword);
+        String code = managed ? "" : newActivationCode();
+        byte[] codeHash = managed ? null : activationHash(code);
         for (int number = 1; ; number++) {
             String suffix = number == 1 ? "" : " " + number;
             int baseLength = base.offsetByCodePoints(0, Math.min(base.codePointCount(0, base.length()), 255 - suffix.length()));
             String username = base.substring(0, baseLength).stripTrailing() + suffix;
             var inserted = db.queryForList("""
                 INSERT INTO users(username,name,role,patient_id,active,password_hash,must_change_password,
-                    activation_code_hash,activation_expires_at)
-                VALUES (?,?,'PATIENT',?,true,?,true,?,CURRENT_TIMESTAMP + INTERVAL '24 hours')
-                ON CONFLICT (lower(username)) DO NOTHING
+                    activation_code_hash,activation_expires_at,managed_password_reset)
+                VALUES (?,?,'PATIENT',?,true,?,true,?,CASE WHEN ? THEN NULL ELSE CURRENT_TIMESTAMP + INTERVAL '24 hours' END,?)
+                ON CONFLICT DO NOTHING
                 RETURNING id
-                """, username, name, patientId, passwordHash, codeHash);
+                """, username, name, patientId, passwordHash, codeHash, managed, managed);
             if (!inserted.isEmpty()) {
                 log(actor, "PROVISION_PATIENT_ACCOUNT", "users", id(inserted.get(0).get("id")), null,
                     Map.of("patient_id", patientId, "username", username));
-                return initialPatientCredentials(username, code);
+                return managed ? Map.of("username", username, "temporaryPassword", temporaryPassword) : initialPatientCredentials(username, code);
+            }
+            if (counted("SELECT COUNT(*) FROM users WHERE patient_id=?", patientId) > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "That patient record already has a login account.");
+            }
+            if (counted("SELECT COUNT(*) FROM users WHERE lower(username)=lower(?)", username) == 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "A database constraint prevented creating the patient login.");
             }
         }
     }
@@ -1515,7 +1793,7 @@ public class ClinicApi {
     public Map<String, String> patientAccountStatus(@PathVariable long patientId, HttpServletRequest request) {
         access("patients", actor(request), true);
         activePatientForAccount(patientId, false);
-        var accounts = db.queryForList("SELECT active,role,patient_id,must_change_password FROM users WHERE patient_id=?", patientId);
+            var accounts = db.queryForList("SELECT active,role,patient_id,must_change_password,managed_password_reset FROM users WHERE patient_id=?", patientId);
         if (accounts.isEmpty()) return Map.of("status", "unlinked");
         return Map.of("status", pendingPatientAccount(accounts.get(0)) ? "pending" : "linked");
     }
@@ -1539,7 +1817,7 @@ public class ClinicApi {
         access("patients", actor, true);
         activePatientForAccount(patientId, true);
         var user = row("""
-            SELECT id,username,active,role,patient_id,must_change_password FROM users WHERE patient_id=? FOR UPDATE
+            SELECT id,username,active,role,patient_id,must_change_password,managed_password_reset FROM users WHERE patient_id=? FOR UPDATE
             """, patientId);
         if (!pendingPatientAccount(user)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This account is inactive or no longer needs activation.");
@@ -1856,7 +2134,13 @@ public class ClinicApi {
     }
 
     private Map<String, Object> recordExpense(Map<String, Object> actor, Map<String, Object> body, @Nullable ExpenseUpload upload) {
+        return recordExpense(actor, body, upload, false);
+    }
+
+    private Map<String, Object> recordExpense(Map<String, Object> actor, Map<String, Object> body,
+        @Nullable ExpenseUpload upload, boolean historicalBatch) {
         var values = clean("expenses", body, true);
+        if (historicalBatch && values.containsKey("receipt_name")) values.put("source_receipt_name", values.remove("receipt_name"));
         if (dec(values.get("amount")).signum() <= 0) throw bad("Please enter a valid expense amount greater than ₱0.00.");
         if (upload != null) values.put("receipt_name", upload.name());
         Long recurringId = body.get("recurring_id") == null ? null : id(body.get("recurring_id"));
@@ -1894,7 +2178,8 @@ public class ClinicApi {
             values.put("request_id", key);
             values.put("request_hash", fingerprint);
         }
-        requireActiveExpenseCategory(values.get("category_id"));
+        if (historicalBatch) row("SELECT id FROM categories WHERE id=? FOR SHARE", values.get("category_id"));
+        else requireActiveExpenseCategory(values.get("category_id"));
         Map<String, Object> schedule = null;
         LocalDate oldNextDue = null;
         if (recurringId != null) {
@@ -2015,6 +2300,11 @@ public class ClinicApi {
     }
 
     private Map<String, Object> recordBill(Map<String, Object> a, Map<String, Object> body, boolean historical) {
+        return recordBill(a, body, historical, false);
+    }
+
+    private Map<String, Object> recordBill(Map<String, Object> a, Map<String, Object> body, boolean historical,
+        boolean grossImportAmount) {
         access("appointments", a, false);
         Object selected = body.get("appointment_id");
         if (selected == null || selected.toString().isBlank()) {
@@ -2039,7 +2329,7 @@ public class ClinicApi {
         }
         String type = null;
         String source = null;
-        if (discount.signum() > 0) {
+        if (discount.signum() > 0 && (!grossImportAmount || body.get("discount_type") != null)) {
             type = Objects.toString(body.get("discount_type"), "");
             if (!Set.of("PhilHealth", "Senior Citizen", "Others").contains(type)) {
                 throw new FinanceValidation(HttpStatus.BAD_REQUEST, "discount_type", "Please select a discount type.");
@@ -2083,7 +2373,7 @@ public class ClinicApi {
             if (!importedTotal.matches("[0-9]{1,12}(\\.[0-9]{1,2})?")) {
                 throw new FinanceValidation(HttpStatus.BAD_REQUEST, "amount", "Enter a valid historical bill total.");
             }
-            rate = new BigDecimal(importedTotal).add(discount);
+            rate = grossImportAmount ? new BigDecimal(importedTotal) : new BigDecimal(importedTotal).add(discount);
             if (rate.precision() - rate.scale() > 12) {
                 throw new FinanceValidation(HttpStatus.BAD_REQUEST, "amount", "The historical subtotal exceeds the allowed limit.");
             }
@@ -2096,7 +2386,8 @@ public class ClinicApi {
         values.put("patient_id", patientId);
         values.put("service_id", serviceId);
         values.put("service_name_snapshot", visit.get("service_name"));
-        values.put("service_rate", rate);
+        // The legacy representation preserves net and discount when the source does not identify the discount type.
+        values.put("service_rate", grossImportAmount && discount.signum() > 0 && type == null ? null : rate);
         values.put("bill_date", date);
         values.put("due_date", due);
         values.put("discount", discount);
@@ -2312,6 +2603,583 @@ public class ClinicApi {
 
     private static final Set<String> IMPORT_TYPES = Set.of(
         "patients", "services", "appointments", "expenses", "income", "categories", "notes", "bills", "payments");
+    private static final List<String> IMPORT_ORDER = List.of(
+        "patients", "appointments", "notes", "bills", "payments", "expenses", "services", "categories", "income");
+    private static final Set<String> IMPORT_REFERENCE_TYPES = Set.of("patients", "appointments", "bills", "services", "categories", "programs");
+
+    @GetMapping("/imports/schema")
+    public Map<String, List<Map<String, Object>>> importSchema(HttpServletRequest request) {
+        importOwner(request);
+        var schema = new LinkedHashMap<String, List<Map<String, Object>>>();
+        for (String type : IMPORT_ORDER) schema.put(type, batchImportFields(type));
+        return schema;
+    }
+
+    private Map<String, Object> importOwner(HttpServletRequest request) {
+        var user = actor(request);
+        if (!owner(user)) throw denied();
+        return user;
+    }
+
+    private List<Map<String, Object>> batchImportFields(String type) {
+        if (!IMPORT_TYPES.contains(type)) throw bad("This record type cannot be imported.");
+        var result = new ArrayList<Map<String, Object>>();
+        for (var field : fields(type)) {
+            var copy = new LinkedHashMap<>(field);
+            String key = String.valueOf(copy.get("key"));
+            if (("notes".equals(type) && "appointment_id".equals(key))
+                || ("bills".equals(type) && Set.of("patient_id", "amount").contains(key))) copy.put("required", true);
+            result.add(copy);
+        }
+        if ("payments".equals(type)) result.add(Map.of("key", "patient_id", "label", "Patient", "type", "ref", "ref", "patients"));
+        if ("notes".equals(type)) result.add(Map.of("key", "program_id", "label", "Exercise program", "type", "ref", "ref", "programs"));
+        result.add(Map.of("key", "source_id", "label", "External record ID", "type", "text"));
+        return result;
+    }
+
+    private String importSource(String source) {
+        if (!source.matches("[a-z0-9][a-z0-9_-]{0,63}")) throw bad("Use a source name of up to 64 lowercase letters, digits, hyphens or underscores.");
+        return source;
+    }
+
+    private String externalId(Object value) {
+        String key = Objects.toString(value, "");
+        if (key.isBlank() || key.length() > 128 || key.matches("(?s).*[\\p{Cc}\\p{Cf}].*")) throw bad("Enter a valid external identifier of up to 128 characters.");
+        return key;
+    }
+
+    private record ImportKey(String type, String external) {}
+    private record ImportMapping(String type, String external, String id) {}
+    private record ImportIssue(String kind, String message) {}
+    private record ImportRow(int line, String external, Map<String, Object> values, String fingerprint,
+        List<Map<String, String>> references, List<ImportIssue> issues) {
+        boolean ready() { return issues.stream().allMatch(issue -> "warning".equals(issue.kind())); }
+    }
+
+    private record ImportPlan(String revision, List<ImportRow> rows) {
+        boolean ready() { return rows.stream().allMatch(ImportRow::ready); }
+        long count(String kind) {
+            return rows.stream().filter(row -> row.issues().stream().anyMatch(issue -> kind.equals(issue.kind()))).count();
+        }
+        Map<String, Object> report() {
+            var reportRows = rows.stream().map(row -> Map.of("line", row.line(), "ready", row.ready(),
+                "issues", row.issues(), "references", row.references())).toList();
+            long valid = rows.stream().filter(ImportRow::ready).count();
+            return Map.of("revision", revision, "ready", ready(), "rows", reportRows, "total", rows.size(),
+                "valid", valid, "invalid", rows.size() - valid, "warnings", count("warning"),
+                "duplicates", count("duplicate"), "unresolved", count("reference"));
+        }
+    }
+
+    private String importReferenceSql(String type) {
+        return switch (type) {
+            case "patients" -> """
+                SELECT id,name||' · born '||birth_date::text||' · mobile ending '||right(mobile,4) AS label
+                FROM patients WHERE archived_at IS NULL
+                """;
+            case "services" -> "SELECT id,name||' · ₱'||rate::text||CASE WHEN active THEN '' ELSE ' · inactive' END AS label FROM services";
+            case "categories" -> "SELECT id,name||' · '||status AS label FROM categories";
+            case "appointments" -> """
+                SELECT a.id,p.name||' · '||a.visit_date::text||' '||a.visit_time::text||
+                    ' · '||COALESCE(a.service_name_snapshot,s.name)||' · '||a.status AS label
+                FROM appointments a JOIN patients p ON p.id=a.patient_id JOIN services s ON s.id=a.service_id
+                WHERE p.archived_at IS NULL
+                """;
+            case "bills" -> """
+                SELECT b.id,p.name||' · visit '||a.visit_date::text||' '||a.visit_time::text||
+                    ' · billed '||b.bill_date::text||' · ₱'||b.amount::text AS label
+                FROM bills b JOIN patients p ON p.id=b.patient_id JOIN appointments a ON a.id=b.appointment_id
+                WHERE p.archived_at IS NULL AND b.patient_id=a.patient_id AND b.amount IS NOT NULL AND b.amount>=0
+                """;
+            case "programs" -> """
+                SELECT ep.id,p.name||' · '||ep.name AS label FROM programs ep
+                JOIN patients p ON p.id=ep.patient_id WHERE p.archived_at IS NULL
+                """;
+            default -> throw bad("Unsupported import reference type.");
+        };
+    }
+
+    @GetMapping("/imports/reference-options/{type}")
+    public List<Map<String, Object>> importReferenceOptions(@PathVariable String type, @RequestParam(defaultValue = "") String q,
+        HttpServletRequest request) {
+        importOwner(request);
+        if (q.length() > 255) throw bad("The reference search is too long.");
+        return db.queryForList("SELECT id::text AS id,label FROM (" + importReferenceSql(type)
+            + ") refs WHERE strpos(lower(label),lower(?))>0 OR id::text=? ORDER BY label,id LIMIT 100", q.strip(), q.strip());
+    }
+
+    @GetMapping("/imports/mappings")
+    public List<Map<String, Object>> importMappings(@RequestParam String source, HttpServletRequest request) {
+        importOwner(request);
+        return db.queryForList("""
+            SELECT record_type,source_id,record_id::text AS record_id FROM import_record_mappings
+            WHERE source=? ORDER BY record_type,source_id
+            """, importSource(source));
+    }
+
+    private Map<ImportKey, Long> submittedImportMappings(String mappings) {
+        if (mappings.length() > 600_000) throw bad("Too many mappings in this import.");
+        List<ImportMapping> entries;
+        try {
+            entries = json.readValue(mappings, new TypeReference<>() {});
+        } catch (JacksonException e) {
+            throw bad("The supplied reference mappings are invalid.");
+        }
+        if (entries == null || entries.size() > 3000) throw bad("Use at most 3,000 reference mappings in a batch.");
+        var result = new LinkedHashMap<ImportKey, Long>();
+        for (var mapping : entries) {
+            if (mapping == null || mapping.type() == null || !IMPORT_REFERENCE_TYPES.contains(mapping.type())) {
+                throw bad("Unsupported import reference type.");
+            }
+            long clinicId = id(mapping.id());
+            if (clinicId < 1 || result.putIfAbsent(new ImportKey(mapping.type(), externalId(mapping.external())), clinicId) != null) {
+                throw bad("An external identifier has multiple mappings. Select one clinic record.");
+            }
+        }
+        return result;
+    }
+
+    private String importDigest(Object value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(value)));
+        } catch (NoSuchAlgorithmException | JacksonException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private String importFingerprint(Map<String, Object> normalized) {
+        var byField = new TreeMap<String, String>();
+        normalized.forEach((key, value) -> {
+            if (value != null) byField.put(key, value instanceof BigDecimal number ? number.stripTrailingZeros().toPlainString()
+                : value.toString().replace("\r\n", "\n").toLowerCase(Locale.ROOT));
+        });
+        return importDigest(byField);
+    }
+
+    private boolean previouslyImported(String type, String fingerprint) {
+        return counted("""
+            SELECT count(*) FROM audit_log WHERE action='IMPORT' AND record_type=? AND new_value->>'fingerprint'=?
+            """, type, fingerprint) > 0;
+    }
+
+    private ImportCsv.File batchCsv(String type, MultipartFile file) {
+        var columns = batchImportFields(type);
+        var allowed = new LinkedHashSet<String>();
+        var required = new LinkedHashSet<String>();
+        for (var column : columns) {
+            String key = column.get("key").toString();
+            allowed.add(key);
+            if (truth(column.get("required"))) required.add(key);
+        }
+        return ImportCsv.read(file, allowed, required);
+    }
+
+    private ImportPlan planImport(String type, String source, ImportCsv.File file, Map<ImportKey, Long> submitted, Object actorId) {
+        var stored = new HashMap<ImportKey, Long>();
+        db.queryForList("SELECT record_type,source_id,record_id FROM import_record_mappings WHERE source=?", source)
+            .forEach(mapping -> stored.put(new ImportKey(mapping.get("record_type").toString(), mapping.get("source_id").toString()),
+                id(mapping.get("record_id"))));
+        var resolved = new HashMap<ImportKey, Optional<Map<String, Object>>>();
+        var seen = new HashMap<String, Integer>();
+        var paid = new HashMap<Long, BigDecimal>();
+        var rows = new ArrayList<ImportRow>();
+        var columns = batchImportFields(type);
+        for (var csvRow : file.rows()) {
+            var values = new LinkedHashMap<>(csvRow.values());
+            String external = Objects.toString(values.remove("source_id"), "");
+            var issues = new ArrayList<ImportIssue>();
+            var references = new ArrayList<Map<String, String>>();
+            String fingerprint = "";
+            if (csvRow.wrongWidth()) issues.add(new ImportIssue("error", "The number of fields differs from the header."));
+            if (values.values().stream().mapToInt(value -> value.toString().length()).sum() > 250_000) {
+                issues.add(new ImportIssue("error", "This CSV row is too large."));
+            }
+            if (!external.isEmpty()) {
+                try {
+                    externalId(external);
+                    Long mapped = stored.get(new ImportKey(type, external));
+                    if (mapped != null) issues.add(new ImportIssue("duplicate", "This external record was already mapped to clinic record #" + mapped + "."));
+                } catch (ResponseStatusException e) {
+                    issues.add(new ImportIssue("error", e.getReason()));
+                }
+            }
+            for (var column : columns) {
+                String key = column.get("key").toString();
+                Object value = values.get(key);
+                if (value == null) {
+                    if (truth(column.get("required"))) issues.add(new ImportIssue("error", column.get("label") + " is required."));
+                    continue;
+                }
+                try {
+                    switch (column.get("type").toString()) {
+                        case "ref" -> resolveImportReference(key, column.get("ref").toString(), externalId(value), values,
+                            stored, submitted, resolved, references, issues);
+                        case "date" -> {
+                            if (!value.toString().matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") || value.toString().startsWith("0000")) {
+                                throw bad("Use YYYY-MM-DD for " + column.get("label") + ".");
+                            }
+                        }
+                        case "time" -> {
+                            if (!value.toString().matches("[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,6})?)?")) {
+                                throw bad("Use HH:mm or HH:mm:ss for the appointment time.");
+                            }
+                        }
+                        case "checkbox" -> {
+                            String consent = value.toString().toLowerCase(Locale.ROOT);
+                            if (!Set.of("true","1","yes","false","0","no").contains(consent)) throw bad("Use TRUE or FALSE for consent.");
+                            values.put(key, Set.of("true","1","yes").contains(consent));
+                        }
+                        case "number" -> {
+                            if (!value.toString().matches("[0-9]{1,12}(\\.[0-9]{1,2})?")) {
+                                throw bad("Enter a nonnegative " + column.get("label") + " with up to two decimal places.");
+                            }
+                        }
+                        default -> { }
+                    }
+                } catch (ResponseStatusException e) {
+                    issues.add(new ImportIssue("error", e.getReason()));
+                }
+            }
+            if (issues.isEmpty()) {
+                try {
+                    if ("payments".equals(type) && "Bank transfer".equalsIgnoreCase(Objects.toString(values.get("method"), ""))) {
+                        values.put("method", "Bank transfer");
+                    }
+                    if ("payments".equals(type) && "Cash".equals(values.get("method"))) values.remove("reference_no");
+                    var normalized = clean(type, values, true);
+                    fingerprint = importFingerprint(normalized);
+                    var keys = new ArrayList<>(List.of("fingerprint:" + fingerprint));
+                    if (!external.isEmpty()) keys.add("source:" + external);
+                    if (previouslyImported(type, fingerprint)) throw importConflict();
+                    checkImportBusinessRules(type, values, normalized, keys, paid, issues);
+                    for (String key : keys) {
+                        Integer previous = seen.get(key);
+                        if (previous != null) throw duplicateImport("Conflicts with CSV row " + previous + ".");
+                    }
+                    for (String key : keys) seen.put(key, csvRow.line());
+                    if ("payments".equals(type)) {
+                        paid.merge(id(values.get("bill_id")), paymentAmount(values.get("amount")), BigDecimal::add);
+                    }
+                } catch (ResponseStatusException e) {
+                    issues.add(new ImportIssue(e instanceof ImportDuplicate ? "duplicate" : "error",
+                        Objects.toString(e.getReason(), "Check the values in this row.")));
+                }
+            }
+            rows.add(new ImportRow(csvRow.line(), external, values, fingerprint, references, issues));
+        }
+        String revision = importDigest(List.of(actorId, type, source, file.name(), rows));
+        return new ImportPlan(revision, rows);
+    }
+
+    private void resolveImportReference(String column, String type, String external, Map<String, Object> values,
+        Map<ImportKey, Long> stored, Map<ImportKey, Long> submitted,
+        Map<ImportKey, Optional<Map<String, Object>>> resolved, List<Map<String, String>> references, List<ImportIssue> issues) {
+        var key = new ImportKey(type, external);
+        Long saved = stored.get(key);
+        Long manual = submitted.get(key);
+        Long chosen = saved == null ? manual : saved;
+        var reference = new TreeMap<>(Map.of("column", column, "type", type, "external", external));
+        references.add(reference);
+        if (manual != null && saved != null && !manual.equals(saved)) {
+            issues.add(new ImportIssue("reference", "This external identifier already has a different saved mapping."));
+        } else if (chosen == null) {
+            issues.add(new ImportIssue("reference", "Map the external " + column + " before importing."));
+        } else {
+            var match = resolved.computeIfAbsent(key, ignored -> db.queryForList(
+                "SELECT label FROM (" + importReferenceSql(type) + ") refs WHERE id=?", chosen).stream().findFirst());
+            if (match.isEmpty()) {
+                issues.add(new ImportIssue("reference", "The mapped " + column + " is missing or unavailable."));
+            } else {
+                reference.put("id", chosen.toString());
+                reference.put("label", match.get().get("label").toString());
+                values.put(column, chosen);
+            }
+        }
+    }
+
+    private static final class ImportDuplicate extends ResponseStatusException {
+        ImportDuplicate(String message) { super(HttpStatus.CONFLICT, message); }
+    }
+
+    private ImportDuplicate duplicateImport(String message) { return new ImportDuplicate(message); }
+
+    private void checkImportBusinessRules(String type, Map<String, Object> values, Map<String, Object> normalized,
+        List<String> keys, Map<Long, BigDecimal> paid, List<ImportIssue> issues) {
+        switch (type) {
+            case "patients" -> {
+                requirePatientConsent(normalized);
+                matchingPatient(normalized, null).ifPresent(match -> {
+                    throw duplicateImport("Already matches patient #" + match + ". Map that patient for dependent files.");
+                });
+                String identity = normalizePatientName(normalized.get("name").toString()).toLowerCase(Locale.ROOT)
+                    + ":" + normalized.get("birth_date") + ":";
+                String digits = normalized.get("mobile").toString().replaceAll("[^0-9]", "");
+                keys.add(identity + digits.substring(digits.length() - 10));
+                if (normalized.get("email") instanceof String email) keys.add(identity + email.toLowerCase(Locale.ROOT));
+                issues.add(new ImportIssue("warning", "A new patient login will require a password change at first sign-in."));
+            }
+            case "appointments" -> {
+                validateImportedAppointment(normalized, false);
+                keys.add("visit:" + normalized.get("patient_id") + ":" + normalized.get("service_id") + ":"
+                    + normalized.get("visit_date") + ":" + normalized.get("visit_time"));
+                if (openImportedAppointment(normalized)) keys.add("slot:" + normalized.get("visit_date") + ":" + normalized.get("visit_time"));
+            }
+            case "notes", "bills" -> {
+                long appointmentId = id(normalized.get("appointment_id"));
+                var visit = row("SELECT patient_id,status,visit_date FROM appointments WHERE id=?", appointmentId);
+                if (!Objects.equals(visit.get("patient_id"), normalized.get("patient_id"))) throw bad("The appointment belongs to a different patient.");
+                String status = visit.get("status").toString();
+                keys.add("appointment:" + appointmentId);
+                var existing = db.queryForList("SELECT id FROM " + type + " WHERE appointment_id=? ORDER BY id LIMIT 1", appointmentId);
+                if (!existing.isEmpty()) throw duplicateImport("This appointment already has " + ("bills".equals(type) ? "bill #" : "treatment note #") + existing.get(0).get("id") + ".");
+                if ("notes".equals(type)) {
+                    if (!Set.of("Scheduled","Completed").contains(status)) throw bad("Choose a Scheduled or Completed appointment.");
+                    LocalDate date = (LocalDate) normalized.get("session_date");
+                    if (!date.equals(localDate(visit.get("visit_date"))) || date.isAfter(LocalDate.now(CLINIC_TIME_ZONE))) {
+                        throw bad("The session date must match the appointment date and be today or earlier.");
+                    }
+                    if (List.of("subjective","objective","assessment","plan").stream().anyMatch(key -> values.get(key).toString().length() > 12000)) {
+                        throw bad("Each SOAP field must be 12,000 characters or fewer.");
+                    }
+                    if (values.get("program_id") != null && counted("SELECT count(*) FROM programs WHERE id=? AND patient_id=?",
+                        values.get("program_id"), normalized.get("patient_id")) == 0) throw bad("The exercise program belongs to a different patient.");
+                    issues.add(new ImportIssue("warning", "The treatment note will be a private draft for clinical review."));
+                } else {
+                    if (!"Completed".equals(status)) throw bad("Choose a Completed appointment for this bill.");
+                    if (localDate(normalized.get("due_date")).isBefore(localDate(normalized.get("bill_date")))) {
+                        throw bad("Due date cannot be earlier than the bill date.");
+                    }
+                    BigDecimal discount = dec(normalized.getOrDefault("discount", BigDecimal.ZERO));
+                    if (discount.compareTo(dec(normalized.get("amount"))) > 0) throw bad("Discount cannot exceed the original bill amount.");
+                    if (discount.signum() > 0 && normalized.get("discount_type") == null) {
+                        issues.add(new ImportIssue("warning", "Discount is preserved without a discount classification from the source."));
+                    }
+                    if (discount.signum() > 0 && "Others".equals(normalized.get("discount_type"))) {
+                        String description = Objects.toString(normalized.get("discount_source"), "");
+                        if (description.isBlank() || description.matches("(?s).*[\\p{Cc}\\p{Cf}].*")) throw bad("Enter a valid discount source for Others.");
+                    }
+                }
+            }
+            case "payments" -> validateImportedPayment(values, keys, paid);
+            case "expenses", "income" -> {
+                if (dec(normalized.get("amount")).signum() <= 0) throw bad("Amount must be greater than zero.");
+                if ("income".equals(type) && "Patient payment".equalsIgnoreCase(normalized.get("source").toString())) {
+                    throw bad("Import patient payments through Payment History. Their income is linked automatically.");
+                }
+                if ("expenses".equals(type)) {
+                    if (values.get("receipt_name") != null) {
+                        issues.add(new ImportIssue("warning", "The source receipt filename is kept as a reference. Receipt files are uploaded separately."));
+                    }
+                }
+                var comparable = new LinkedHashMap<>(normalized);
+                comparable.remove("receipt_name");
+                if (matchingImportedRecord(type, fields(type).stream().map(f -> f.get("key").toString())
+                    .filter(key -> !key.equals("receipt_name")).toList(), comparable)) throw importConflict();
+            }
+            case "services", "categories" -> {
+                String label = normalized.get("name").toString();
+                var existing = db.queryForList("SELECT id FROM " + type + " WHERE lower(btrim(name))=lower(?) ORDER BY id LIMIT 1", label);
+                if (!existing.isEmpty()) throw duplicateImport("This name already exists as clinic record #" + existing.get(0).get("id") + ".");
+                if (label.codePoints().noneMatch(Character::isLetterOrDigit) || label.codePoints().anyMatch(Character::isISOControl)) {
+                    throw bad("Enter a valid record name.");
+                }
+                keys.add("name:" + label.toLowerCase(Locale.ROOT));
+            }
+            default -> throw bad("This record type cannot be imported.");
+        }
+    }
+
+    private boolean openImportedAppointment(Map<String, Object> appointment) {
+        return Set.of("Pending", "Scheduled").contains(appointment.get("status"));
+    }
+
+    private void validateImportedAppointment(Map<String, Object> values, boolean locking) {
+        var date = (LocalDate) values.get("visit_date");
+        var time = (LocalTime) values.get("visit_time");
+        String status = values.get("status").toString();
+        if (locking) {
+            db.queryForList("SELECT pg_advisory_xact_lock(hashtext('spine_motion.appointments'), "
+                + "hashtext(CAST(CAST(? AS date) AS text) || 'T' || CAST(CAST(? AS time) AS text)))", date, time);
+        }
+        var existing = db.queryForList("""
+            SELECT id FROM appointments WHERE patient_id=? AND service_id=? AND visit_date=? AND visit_time=?
+            ORDER BY id LIMIT 1
+            """, values.get("patient_id"), values.get("service_id"), date, time);
+        if (!existing.isEmpty()) throw duplicateImport("This visit matches appointment #" + existing.get(0).get("id") + ".");
+        if (openImportedAppointment(values)) {
+            if (counted("""
+                SELECT COUNT(*) FROM appointments WHERE visit_date=? AND visit_time=? AND status IN ('Pending','Scheduled','Completed')
+                """, date, time) > 0) throw duplicateImport("Another active or completed appointment occupies this time slot.");
+            if (!LocalDateTime.of(date, time).isBefore(LocalDateTime.now(CLINIC_TIME_ZONE))) validateClinicAppointmentTime(date, time);
+        }
+        if (Set.of("Cancelled", "No-show").contains(status) && values.get("reason") == null) {
+            throw bad("Enter the original reason for a Cancelled or No-show appointment.");
+        }
+        if ("Online".equals(values.get("visit_type"))) {
+            validateMeetingLink(values.get("meeting_link"));
+            requireOnlineMeetingLink(values);
+        }
+        var services = db.queryForList("SELECT id,name,rate FROM services WHERE id=? AND rate BETWEEN 0 AND 999999999999.99"
+            + (locking ? " FOR SHARE" : ""), values.get("service_id"));
+        if (services.isEmpty()) throw bad("Map a service with a valid rate from Services and Rates.");
+        values.put("service_name_snapshot", services.get(0).get("name"));
+        values.put("service_rate", services.get(0).get("rate"));
+        if ("In clinic".equals(values.get("visit_type"))) values.put("meeting_link", null);
+    }
+
+    private void validateImportedPayment(Map<String, Object> values, List<String> keys, Map<Long, BigDecimal> paid) {
+        long billId = id(values.get("bill_id"));
+        var bill = row(select("bills") + " WHERE b.id=?", billId);
+        if (values.get("patient_id") != null && !Objects.equals(values.get("patient_id"), bill.get("patient_id"))) {
+            throw bad("The selected bill belongs to a different patient.");
+        }
+        var amount = paymentAmount(values.get("amount"));
+        var date = paymentDate(values.get("payment_date"));
+        String method = values.get("method").toString();
+        String reference = Objects.toString(values.get("reference_no"), "");
+        validatePaymentReference(method, values.get("reference_no"), reference);
+        var existing = db.queryForList("""
+            SELECT id FROM payments WHERE bill_id=? AND amount=? AND payment_date=?
+              AND lower(method)=lower(?) AND lower(COALESCE(btrim(reference_no),''))=lower(?)
+            ORDER BY id LIMIT 1
+            """, billId, amount, date, method, reference);
+        if (!existing.isEmpty()) throw duplicateImport("Already recorded as payment #" + existing.get(0).get("id") + ".");
+        if (counted("""
+            SELECT count(*) FROM income WHERE payment_id IS NULL AND lower(btrim(source))='patient payment'
+              AND lower(btrim(description))=lower(?) AND amount=? AND transaction_date=?
+            """, "Payment for bill " + billId, amount, date) > 0) {
+            throw duplicateImport("A historical income entry already refers to this payment. Reconcile it before importing.");
+        }
+        if (REQUIRED_PAYMENT_REFERENCES.containsKey(method)) {
+            var reused = db.queryForList("""
+                SELECT id FROM payments WHERE reference_no IS NOT NULL AND lower(method)=lower(?)
+                  AND lower(btrim(reference_no))=lower(?) ORDER BY id LIMIT 1
+                """, method, reference);
+            if (!reused.isEmpty()) throw duplicateImport("The transaction reference already belongs to payment #" + reused.get(0).get("id") + ".");
+            keys.add("payment:" + method + ":" + reference.toLowerCase(Locale.ROOT));
+        }
+        BigDecimal balance = dec(bill.get("balance")).subtract(paid.getOrDefault(billId, BigDecimal.ZERO));
+        if (amount.compareTo(balance) > 0) throw bad("This payment exceeds the bill's remaining balance after earlier CSV rows.");
+    }
+
+    @PostMapping(path = "/imports/{type}/validate", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Transactional(readOnly = true)
+    public Map<String, Object> validateImportBatch(@PathVariable String type, @RequestParam MultipartFile file,
+        @RequestParam String source, @RequestParam(defaultValue = "[]") String mappings, HttpServletRequest request) {
+        var actor = importOwner(request);
+        return planImport(type, importSource(source), batchCsv(type, file), submittedImportMappings(mappings), actor.get("id")).report();
+    }
+
+    @PostMapping(path = "/imports/{type}/commit", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> commitImportBatch(@PathVariable String type, @RequestParam MultipartFile file,
+        @RequestParam String source, @RequestParam(defaultValue = "[]") String mappings, @RequestParam String revision,
+        HttpServletRequest request) {
+        var administrator = importOwner(request);
+        String namespace = importSource(source);
+        var csv = batchCsv(type, file);
+        var submitted = submittedImportMappings(mappings);
+        String batch = UUID.randomUUID().toString();
+        var lastRow = new int[]{0};
+        var duplicates = new long[]{0};
+        try {
+            return ResponseEntity.ok(Objects.requireNonNull(tx.execute(status -> {
+                db.queryForList("SELECT pg_advisory_xact_lock(hashtextextended('spine_motion.import.batch',0))");
+                var actor = importOwner(request);
+                var plan = planImport(type, namespace, csv, submitted, actor.get("id"));
+                duplicates[0] = plan.count("duplicate");
+                if (!plan.ready() || !plan.revision().equals(revision)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "The import changed or contains rejected rows. Validate the CSV again.");
+                }
+                var results = new ArrayList<Map<String, Object>>();
+                var credentials = new ArrayList<Map<String, Object>>();
+                for (var row : plan.rows()) {
+                    lastRow[0] = row.line();
+                    db.queryForList("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))", "spine_motion.import." + type, row.fingerprint());
+                    if (previouslyImported(type, row.fingerprint())) throw importConflict();
+                    checkImportBusinessRules(type, row.values(), clean(type, row.values(), true),
+                        new ArrayList<>(), Map.of(), new ArrayList<>());
+                    var saved = saveImportedRow(type, row.values(), actor);
+                    long recordId = id(saved.get("id"));
+                    for (var ref : row.references()) {
+                        persistImportMapping(namespace, ref.get("type"), ref.get("external"), id(ref.get("id")));
+                    }
+                    if (!row.external().isEmpty()) persistImportMapping(namespace, type, row.external(), recordId);
+                    log(actor, "IMPORT", type, recordId, null,
+                        Map.of("fingerprint", row.fingerprint(), "actor_id", actor.get("id"), "batch_id", batch, "row", row.line()));
+                    results.add(Map.of("line", row.line(), "source_id", row.external(), "id", Long.toString(recordId)));
+                    if (saved.get("credentials") instanceof Map<?, ?> record) {
+                        credentials.add(Map.of("line", row.line(), "username", record.get("username"),
+                            "temporaryPassword", record.get("temporaryPassword")));
+                    }
+                }
+                log(actor, "IMPORT_BATCH", type, null, null, importAudit(batch, namespace, csv, results.size(), 0, "committed", "passed"));
+                return Map.of("batch_id", batch, "status", "committed", "saved", results.size(), "rows", results,
+                    "credentials", credentials);
+            })));
+        } catch (ResponseStatusException | DataIntegrityViolationException failure) {
+            recordFailedImport(administrator, type, batch, namespace, csv, duplicates[0], "rolled_back",
+                lastRow[0] == 0 ? "rejected" : "failed at row " + lastRow[0]);
+            String message = failure instanceof ResponseStatusException status
+                ? Objects.toString(status.getReason(), "Import failed.") : "A conflicting database record prevented the import.";
+            HttpStatusCode code = failure instanceof ResponseStatusException status ? status.getStatusCode() : HttpStatus.CONFLICT;
+            return ResponseEntity.status(code).body(Map.of("batch_id", batch, "status", "rolled_back", "saved", 0,
+                "line", lastRow[0], "message", (lastRow[0] == 0 ? "" : "Row " + lastRow[0] + ": ") + message));
+        } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException failure) {
+            recordFailedImport(administrator, type, batch, namespace, csv, duplicates[0], "unconfirmed", "database error");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("batch_id", batch, "status", "unconfirmed",
+                "message", "The database could not confirm this batch. Check Audit Log and the saved ID mappings before retrying."));
+        }
+    }
+
+    private void recordFailedImport(Map<String, Object> actor, String type, String batch, String source,
+        ImportCsv.File csv, long duplicates, String status, String validation) {
+        try {
+            tx.executeWithoutResult(transaction -> {
+                var details = new LinkedHashMap<>(importAudit(batch, source, csv, 0, duplicates, status, validation));
+                if ("unconfirmed".equals(status)) {
+                    details.remove("saved");
+                    details.remove("rejected");
+                }
+                log(actor, "IMPORT_BATCH", type, null, null, details);
+            });
+        } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException unavailable) {
+            LoggerFactory.getLogger(ClinicApi.class).warn("Could not record import result for batch {}", batch);
+        }
+    }
+
+    private Map<String, Object> importAudit(String batch, String source, ImportCsv.File csv, int saved,
+        long duplicates, String status, String validation) {
+        return Map.of("batch_id", batch, "source", source, "filename", csv.name(), "submitted", csv.rows().size(),
+            "saved", saved, "rejected", csv.rows().size() - saved, "duplicates", duplicates, "status", status, "validation", validation);
+    }
+
+    private void persistImportMapping(String source, String type, String external, long recordId) {
+        db.update("""
+            INSERT INTO import_record_mappings(source,record_type,source_id,record_id) VALUES(?,?,?,?)
+            ON CONFLICT DO NOTHING
+            """, source, type, external, recordId);
+        if (counted("SELECT COUNT(*) FROM import_record_mappings WHERE source=? AND record_type=? AND source_id=? AND record_id=?",
+            source, type, external, recordId) != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "An external ID was mapped differently.");
+    }
+
+    private Map<String, Object> saveImportedRow(String type, Map<String, Object> row, Map<String, Object> actor) {
+        return switch (type) {
+            case "patients" -> {
+                long patientId = id(createRecord(type, row, actor, true).get("id"));
+                yield Map.of("id", patientId, "credentials", provisionPatientAccount(patientId, row.get("name").toString(), actor, true));
+            }
+            case "appointments" -> {
+                var values = clean(type, row, true);
+                requireActivePatient(values.get("patient_id"));
+                validateImportedAppointment(values, true);
+                yield Map.of("id", insert(type, values));
+            }
+            case "notes" -> Map.of("id", treatmentNotes.save(null, row, actor, true, true));
+            case "bills" -> recordBill(actor, row, true, true);
+            case "expenses" -> recordExpense(actor, row, null, true);
+            default -> createRecord(type, row, actor, true);
+        };
+    }
 
     @PostMapping("/imports/{type}")
     @Transactional
@@ -2323,26 +3191,14 @@ public class ClinicApi {
         if (input.values().stream().mapToLong(value -> Objects.toString(value, "").length()).sum() > 250_000) {
             throw bad("This CSV row is too large.");
         }
-        var byField = new TreeMap<String, String>();
         var values = new LinkedHashMap<>(input);
         var allowed = fields(type).stream().map(field -> field.get("key").toString()).toList();
         if (!allowed.containsAll(values.keySet())) throw bad("Use the listed CSV column headers.");
         values.replaceAll((key, value) -> value instanceof String text ? (text.isBlank() ? null : text.strip()) : value);
         var normalized = clean(type, values, true);
-        normalized.forEach((key, value) -> {
-            if (value != null) byField.put(key, value instanceof BigDecimal number ? number.stripTrailingZeros().toPlainString()
-                : value.toString().replace("\r\n", "\n").toLowerCase(Locale.ROOT));
-        });
-        String fingerprint;
-        try {
-            fingerprint = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(byField)));
-        } catch (NoSuchAlgorithmException | JacksonException error) {
-            throw new IllegalStateException(error);
-        }
+        String fingerprint = importFingerprint(normalized);
         db.queryForList("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))", "spine_motion.import." + type, fingerprint);
-        if (counted("""
-            SELECT count(*) FROM audit_log WHERE action='IMPORT' AND record_type=? AND new_value->>'fingerprint'=?
-            """, type, fingerprint) > 0) throw importConflict();
+        if (previouslyImported(type, fingerprint)) throw importConflict();
         if ("income".equals(type) && "Patient payment".equalsIgnoreCase(normalized.get("source").toString())) {
             throw bad("Import patient payments through Payment History. Their income entries are recorded automatically.");
         }
@@ -2385,7 +3241,7 @@ public class ClinicApi {
     }
 
     private ResponseStatusException importConflict() {
-        return new ResponseStatusException(HttpStatus.CONFLICT,
+        return duplicateImport(
             "A matching record already exists. Review the source and existing record before entering a distinct transaction.");
     }
 
@@ -2394,6 +3250,7 @@ public class ClinicApi {
     public Map<String, Object> create(@PathVariable
     String t, @RequestBody
     Map<String, Object> b, HttpServletRequest r) {
+        if (t.equals("users")) return createAccount(b, accountAdministrator(r));
         var a = actor(r);
         access(t, a, true);
         return createRecord(t, b, a, false);
@@ -2470,7 +3327,7 @@ public class ClinicApi {
             return Map.of("id", patientId, "credentials", credentials);
         }
         if (t.equals("messages") && v.get("patient_id") == null) throw bad("Select a patient conversation.");
-        if (v.get("patient_id") != null && (!t.equals("users") || "PATIENT".equals(v.get("role")))) {
+        if (v.get("patient_id") != null) {
             requireActivePatient(v.get("patient_id"));
         }
         if (t.equals("appointments")) {
@@ -2488,13 +3345,6 @@ public class ClinicApi {
             v.put("sender", a.get("username"));
             v.put("sender_id", a.get("id"));
             v.put("sender_side", patient(a) ? "PATIENT" : "CLINIC");
-        }
-        if (t.equals("users")) {
-            if (!v.containsKey("password_hash")) throw bad("Set an initial password");
-            if (!"STAFF".equals(v.get("role"))) v.remove("clinical_notes_access");
-            if ("PATIENT".equals(v.get("role")) && v.get("patient_id") == null) throw bad("Link the patient account");
-            if (!"PATIENT".equals(v.get("role"))) v.put("patient_id", null);
-            v.putIfAbsent("active", true);
         }
         if (Set.of("income", "expenses", "recurring").contains(t) && dec(v.get("amount")).signum() <= 0) {
             throw bad(t.equals("expenses") ? "Please enter a valid expense amount greater than ₱0.00."
@@ -2569,6 +3419,7 @@ public class ClinicApi {
     String t, @PathVariable
     long rid, @RequestBody
     Map<String, Object> b, HttpServletRequest r) {
+        if (t.equals("users")) return editAccount(rid, b, accountAdministrator(r));
         var a = actor(r);
         access(t, a, true);
         if (t.equals("notes")) {
@@ -2588,7 +3439,6 @@ public class ClinicApi {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cancelled appointments cannot be approved or reopened.");
         }
         if (t.equals("income") && old.get("payment_id") != null) throw bad("Payment-linked income cannot be edited directly");
-        if (t.equals("users") && id(a.get("id")) == rid && ((b.containsKey("role") && !Objects.equals(b.get("role"), old.get("role"))) || (b.containsKey("active") && truth(b.get("active")) != truth(old.get("active"))))) throw bad("Cannot change your own role or activation here");
         boolean customProgram = t.equals("programs") && b.containsKey("custom_program_name");
         if (customProgram) {
             b = new LinkedHashMap<>(b);
@@ -2764,22 +3614,6 @@ public class ClinicApi {
             }
             if (!v.isEmpty()) v.put("updated_at", OffsetDateTime.now(ZoneOffset.UTC));
         }
-        if (t.equals("users")) {
-            if ("PATIENT".equals(merged.get("role")) && merged.get("patient_id") == null) throw bad("Link the patient account");
-            if (!"PATIENT".equals(merged.get("role"))) v.put("patient_id", null);
-            if (!"STAFF".equals(merged.get("role")) && truth(old.get("clinical_notes_access"))) v.put("clinical_notes_access", false);
-            else if (!"STAFF".equals(merged.get("role"))) v.remove("clinical_notes_access");
-            if (truth(old.get("must_change_password")) && (v.containsKey("password_hash")
-                || !Objects.equals(old.get("role"), merged.get("role"))
-                || !Objects.equals(old.get("patient_id"), merged.get("patient_id")))) {
-                throw bad("Pending patient accounts must complete activation before changing credentials or account links.");
-            }
-            if (v.containsKey("password_hash")) {
-                v.put("failed_attempts", 0);
-                v.put("locked_until", null);
-                v.put("password_changed_at", Instant.now().atOffset(ZoneOffset.UTC));
-            }
-        }
         if (v.get("patient_id") != null && !Objects.equals(v.get("patient_id"), old.get("patient_id"))) {
             requireActivePatient(v.get("patient_id"));
         }
@@ -2802,6 +3636,7 @@ public class ClinicApi {
     public Map<String, Boolean> delete(@PathVariable
     String t, @PathVariable
     long rid, HttpServletRequest r) {
+        if (t.equals("users")) return deleteAccount(rid, accountAdministrator(r), r.getParameter("patientId"));
         var a = actor(r);
         if ("patients".equals(t) || "appointments".equals(t)) {
             if (patient(a)) throw denied();
@@ -2814,7 +3649,7 @@ public class ClinicApi {
             log(a, "DELETE", t, rid, null, null);
             return Map.of("ok", true);
         }
-        if (!owner(a) || Set.of("users", "messages", "bills", "payments").contains(t)) throw denied();
+        if (!owner(a) || Set.of("messages", "bills", "payments").contains(t)) throw denied();
         String reminderScope = "reminders".equals(t) ? " AND channel='In-App'" : "";
         var old = row("SELECT * FROM \"" + t + "\" WHERE id=?" + reminderScope + " FOR UPDATE", rid);
         if (t.equals("services")) {
@@ -2845,6 +3680,98 @@ public class ClinicApi {
         deleteRecord(t, rid, "record");
         log(a, "DELETE", t, rid, safe(old), null);
         return Map.of("ok", true);
+    }
+
+    @GetMapping("/records/users/{accountId}/removal-preview")
+    public Map<String, Object> previewAccountRemoval(@PathVariable long accountId, HttpServletRequest request) {
+        var administrator = actor(request);
+        access("users", administrator, true);
+        var account = row("SELECT id,username,name,role,patient_id FROM users WHERE id=?", accountId);
+        checkAccountDeletion(accountId, account, administrator);
+        if (account.get("patient_id") != null) {
+            long patientId = id(account.get("patient_id"));
+            var patient = row("SELECT * FROM patients WHERE id=?", patientId);
+            account.put("patient_name", patient.get("name"));
+            account.put("patient_removable", "PATIENT".equals(account.get("role")) && canRemoveAccountPatient(patientId, patient));
+        }
+        return account;
+    }
+
+    private void checkAccountDeletion(long accountId, Map<String, Object> account, Map<String, Object> administrator) {
+        if (accountId == id(administrator.get("id"))) throw bad("You cannot delete the account you are signed in with.");
+        if ("OWNER".equals(account.get("role"))) requireRemainingOwner(accountId, true, true);
+    }
+
+    private boolean canRemoveAccountPatient(long patientId, Map<String, Object> patientRecord) {
+        return "delete".equals(patientRemovalAction(patientId, patientRecord, List.of()))
+            && Objects.toString(patientRecord.get("condition_name"), "").isBlank()
+            && counted("SELECT COUNT(*) FROM reminders WHERE target_patient_id=?", patientId) == 0
+            && counted("SELECT COUNT(*) FROM appointment_reminder_deliveries WHERE patient_id=?", patientId) == 0;
+    }
+
+    private Map<String, Boolean> deleteAccount(long accountId, Map<String, Object> administrator, @Nullable String patientToDelete) {
+        var linkedId = row("SELECT patient_id FROM users WHERE id=?", accountId).get("patient_id");
+        Map<String, Object> linkedPatient = linkedId == null ? Map.of() : row("SELECT * FROM patients WHERE id=? FOR UPDATE", linkedId);
+        var account = row("SELECT * FROM users WHERE id=? FOR UPDATE", accountId);
+        checkAccountDeletion(accountId, account, administrator);
+        if (patientToDelete != null && (!"PATIENT".equals(account.get("role"))
+            || linkedId == null || !patientToDelete.equals(linkedId.toString())
+            || !canRemoveAccountPatient(id(linkedId), linkedPatient))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "The linked patient record has changed or must be kept. Review deletion again.");
+        }
+
+        try {
+            checkAccountDeleteConstraints(patientToDelete != null);
+            db.update("""
+                UPDATE notes SET former_recorded_by=recorded_by,recorded_by=NULL,
+                    recorded_by_name=COALESCE(recorded_by_name,?) WHERE recorded_by=?
+                """, account.get("name"), accountId);
+            db.update("UPDATE note_amendments SET former_author_id=author_id,author_id=NULL WHERE author_id=?", accountId);
+            db.update("UPDATE messages SET former_sender_name=?,former_sender_role=? WHERE sender_id=?",
+                account.get("name"), account.get("role"), accountId);
+            db.update("DELETE FROM message_hides WHERE user_id=?", accountId);
+            db.update("DELETE FROM user_profile_pictures WHERE user_id=?", accountId);
+            deleteRecord("users", accountId, "user account");
+            if (counted("SELECT COUNT(*) FROM users WHERE id=?", accountId) != 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "The database did not remove the user account.");
+            }
+            if (patientToDelete != null) {
+                deleteRecord("patients", id(linkedId), "patient record");
+                log(administrator, "DELETE", "patients", id(linkedId), Map.of("account_id", accountId), null);
+            }
+            var audit = new LinkedHashMap<String, Object>();
+            audit.put("username", account.get("username"));
+            audit.put("name", account.get("name"));
+            audit.put("role", account.get("role"));
+            audit.put("patient_id", linkedId);
+            log(administrator, "DELETE_ACCOUNT", "users", accountId, audit, null);
+            return Map.of("ok", true);
+        } catch (DataIntegrityViolationException error) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "This user account could not be deleted because protected related records exist.", error);
+        }
+    }
+
+    private void checkAccountDeleteConstraints(boolean deletingPatient) {
+        // Unknown automatic delete actions must be reviewed before an account or its patient can be removed.
+        if (counted("""
+            SELECT COUNT(*) FROM pg_constraint
+            WHERE contype='f' AND confdeltype IN ('c','n','d') AND (
+                (confrelid='users'::regclass AND (conrelid,conname,confdeltype) NOT IN (
+                    ('user_profile_pictures'::regclass,'user_profile_pictures_user_id_fkey','c'),
+                    ('messages'::regclass,'messages_sender_id_fkey','n'),
+                    ('messages'::regclass,'messages_deleted_by_fkey','n'),
+                    ('message_hides'::regclass,'message_hides_user_id_fkey','n'),
+                    ('message_revisions'::regclass,'message_revisions_editor_id_fkey','n'),
+                    ('reminders'::regclass,'reminders_created_by_fkey','n')))
+                OR (? AND confrelid='patients'::regclass AND (conrelid,conname,confdeltype) NOT IN (
+                    ('reminders'::regclass,'reminders_target_patient_id_fkey','n')))
+            )
+            """, deletingPatient) != 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "The database has an account relationship that must be reviewed before deletion.");
+        }
     }
 
     private String patientRemovalAction(long patientId, Map<String, Object> patientRecord, List<Map<String, @Nullable Object>> accounts) {

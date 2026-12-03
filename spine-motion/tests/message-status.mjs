@@ -61,9 +61,9 @@ const apiSource = await readFile(
 assert.match(apiSource, /@GetMapping\("\/messages\/sync"\)/);
 assert.match(apiSource, /@PostMapping\("\/messages\/delivered"\)/);
 assert.match(apiSource, /@PostMapping\("\/messages\/seen"\)/);
-assert.match(apiSource, /sender_user\.role AS sender_role/);
+assert.match(apiSource, /COALESCE\(sender_user\.role,m\.former_sender_role\) AS sender_role/);
 assert.match(apiSource, /sender_picture\.updated_at AS sender_profile_picture_updated_at/);
-assert.match(apiSource, /COALESCE\(sender_user\.name,m\.sender\) AS sender_name/);
+assert.match(apiSource, /COALESCE\(sender_user\.name,m\.former_sender_name,m\.sender\) AS sender_name/);
 assert.match(apiSource, /COALESCE\(m\.delivered_at,CURRENT_TIMESTAMP\)/);
 assert.match(apiSource, /COALESCE\(m\.seen_at,CURRENT_TIMESTAMP\)/);
 assert.match(apiSource, /m\.patient_id=\?/);

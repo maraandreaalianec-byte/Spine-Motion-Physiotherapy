@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ClinicAppointmentTest {
     private static final String ACTOR_QUERY =
-        "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
+        "SELECT id,username,name,role,patient_id,active,clinical_notes_access,session_version,birth_date,sex,mobile,email,address FROM users WHERE id=? AND NOT must_change_password";
     private static final String SERVICE_QUERY = "SELECT id,name,rate FROM services WHERE id=? AND active AND rate BETWEEN 0 AND 999999999999.99 FOR SHARE";
 
     @Test

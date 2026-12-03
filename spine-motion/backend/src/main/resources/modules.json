@@ -683,6 +683,49 @@
                 "type": "text",
                 "required": true
             },
+                {
+                    "key": "birth_date",
+                    "label": "Date of birth",
+                    "type": "date",
+                    "required": false
+                },
+                {
+                    "key": "sex",
+                    "label": "Sex",
+                    "type": "select",
+                    "ref": "Female,Male,Other",
+                    "required": false
+                },
+                {
+                    "key": "mobile",
+                    "label": "Mobile number",
+                    "type": "text",
+                    "required": false
+                },
+                {
+                    "key": "email",
+                    "label": "Email",
+                    "type": "email",
+                    "required": false
+                },
+                {
+                    "key": "address",
+                    "label": "Address",
+                    "type": "textarea",
+                    "required": false
+                },
+                {
+                    "key": "consent",
+                    "label": "Privacy consent",
+                    "type": "checkbox",
+                    "required": false
+                },
+                {
+                    "key": "consent_date",
+                    "label": "Consent date",
+                    "type": "date",
+                    "required": false
+                },
             {
                 "key": "role",
                 "label": "Role",

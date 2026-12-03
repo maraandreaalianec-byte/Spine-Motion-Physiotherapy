@@ -1,4 +1,5 @@
 // Launch only against an isolated clinic API and the frontend preview on loopback.
+const { finishManagedPassword } = require('./account-fixture.cjs');
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 
@@ -55,7 +56,7 @@ async function verify() {
         return response.json();
     }
 
-    async function login(name, password) {
+    async function login(name, password, managed = false) {
         const session = await open();
         const { page } = session;
         await page.goto('/');
@@ -64,6 +65,7 @@ async function verify() {
         await page.getByLabel('Username', { exact: true }).fill(name);
         await page.getByLabel('Password', { exact: true }).fill(password);
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        if (managed) await finishManagedPassword(page, password);
         await page.getByRole('heading', { name: 'Clinic Dashboard' }).waitFor();
         session.signedIn();
         await page.goto('/messages');
@@ -200,7 +202,7 @@ async function verify() {
         const staffName = 'qa-message-staff-' + tag;
         await api(owner.context, '/records/users', 'POST', { username: staffName, name: 'Fictional Messaging Staff',
             role: 'STAFF', active: true, password: testPassword });
-        const staff = await login(staffName, testPassword);
+        const staff = await login(staffName, testPassword, true);
         const patient = await register(patientName, '09170014610');
         const otherName = 'Fictional QA Lim ' + tag;
         const other = await register(otherName, '09170014611');

@@ -48,7 +48,8 @@ def verify():
     staff_name, staff_pw = 'messages-fixture-' + tag, secrets.token_urlsafe(24)
     staff_id = call(owner, '/records/users', 'POST', dict(username=staff_name, name='Fictional Staff',
         role='STAFF', active=True, password=staff_pw))['id']
-    staff = login(staff_name, staff_pw)
+    staff = client()
+    staff_pw = helper["activate_managed_account"](staff, staff_name, staff_pw)
     original = call(owner, '/permissions/staff')
     policy = dict(original, messages='edit', patients='edit')
     try:

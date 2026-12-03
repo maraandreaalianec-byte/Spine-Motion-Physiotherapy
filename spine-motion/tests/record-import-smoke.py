@@ -119,7 +119,7 @@ def run():
     call(owner, "/records/users", "POST", dict(username="import_fixture_staff", name="Fictional Import Staff",
                                                role="STAFF", active=True, password=staff_password))
     staff = client()
-    call(staff, "/login", "POST", dict(portal="clinic", username="import_fixture_staff", password=staff_password))
+    helpers["activate_managed_account"](staff, "import_fixture_staff", staff_password)
     create("income", dict(description="Unauthorized", source="Other", amount=104, transaction_date="2024-04-16"),
            403, staff)
     create("recurring", {}, 400)

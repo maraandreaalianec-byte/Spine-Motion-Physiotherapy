@@ -1,11 +1,8 @@
-import { isClinicAppointmentTime } from './appointmentSchedule.js';
-import { appointmentTimeValue } from './appointmentDisplay.js';
-import { dateOnlyValue } from './dateTimeFormatting.js';
-
 export const importFileLimit = 2 * 1024 * 1024;
 const importRowLimit = 1000;
 
 export function parseRecordCsv(text, fields) {
+    if (text.includes('\0')) throw new Error('The CSV contains an invalid null character.');
     text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
     const parsed = [];
     let columns = [], value = '', quoted = false, closed = false, line = 1, start = 1;
@@ -64,73 +61,23 @@ function validDate(value) {
     return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function truth(value) {
-    return value === true || /^(1|true)$/i.test(value);
-}
-
-function fieldError(field, value, references, today) {
-    if (!value) return field.required ? field.label + ' is required' : '';
-    switch (field.type) {
-        case 'date': return validDate(value) && !(field.key === 'birth_date' && value > today) ? '' : 'Invalid ' + field.label;
-        case 'time': return /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?$/.test(value) ? '' : 'Invalid ' + field.label;
-        case 'number': return /^\d{1,12}(?:\.\d{1,2})?$/.test(value) ? '' : 'Invalid ' + field.label;
-        case 'email': return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value) ? '' : 'Invalid email';
-        case 'ref': return references[field.ref]?.some(record => String(record.id) === value) ? '' : 'Unknown ' + field.label;
-        case 'select': return field.ref.split(',').includes(value) ? '' : 'Invalid ' + field.label;
-        case 'checkbox': return truth(value) ? '' : field.label + ' is required';
-        case 'text': return field.key === 'mobile' && !/^(\+63|0)9\d{9}$/.test(value.replace(/[ -]/g, ''))
-            ? 'Invalid Philippine mobile number' : '';
-        default: return '';
-    }
-}
-
-function comparable(field, value) {
-    if (value == null || value === '') return '';
-    if (field.type === 'checkbox') return truth(value);
-    if (field.type === 'number') return Number(value);
-    if (field.type === 'time') return appointmentTimeValue(value);
-    if (field.type === 'date') return dateOnlyValue(value);
-    return String(value).trim().toLowerCase();
-}
-
-export function previewRecordImport(text, module, fields, existing, references, today) {
-    const rows = [], errors = [];
-    const key = row => JSON.stringify(fields.map(field => comparable(field, row[field.key])));
-    const seen = new Set(existing.map(key));
-    const booked = new Set(existing.filter(row => ['Scheduled', 'Completed'].includes(row.status))
-        .map(row => row.visit_date + '/' + String(row.visit_time).slice(0, 5)));
-    const billed = new Set(existing.map(row => String(row.appointment_id)));
-    for (const row of parseRecordCsv(text, fields)) {
-        const v = row.values;
-        const problems = fields.map(field => fieldError(field, v[field.key], references, today)).filter(Boolean);
-        const candidate = key(v);
-        if (row.mismatch) problems.push('wrong number of columns');
-        if (seen.has(candidate)) problems.push('possible duplicate');
-        if (['payments', 'income', 'expenses'].includes(module) && v.amount && Number(v.amount) <= 0) {
-            problems.push('amount must be positive');
-        }
-        if (module === 'income' && v.source?.toLowerCase() === 'patient payment') {
-            problems.push('import the payment instead; its income is recorded automatically');
-        }
-        if (module === 'appointments' && !isClinicAppointmentTime(v.visit_date, v.visit_time)) {
-            problems.push('choose a time during clinic hours');
-        }
-        const slot = v.visit_date + '/' + String(v.visit_time).slice(0, 5);
-        if (module === 'appointments' && ['Pending', 'Scheduled', 'Completed'].includes(v.status) && booked.has(slot)) {
-            problems.push('time slot already taken');
-        }
-        if (module === 'bills' && (billed.has(v.appointment_id) ||
-            references.appointments?.find(record => String(record.id) === v.appointment_id)?.status !== 'Completed')) {
-            problems.push('choose a completed appointment without a bill');
-        }
-        if (problems.length) {
-            errors.push(`Row ${row.line}: ${problems.join(', ')}`);
+export function previewRecordIssues(row, fields) {
+    const errors = row.mismatch ? ['The number of fields differs from the header.'] : [];
+    for (const field of fields) {
+        const value = row.values[field.key];
+        if (!value) {
+            if (field.required) errors.push(field.label + ' is required.');
             continue;
         }
-        seen.add(candidate);
-        if (module === 'bills') billed.add(v.appointment_id);
-        if (module === 'appointments' && ['Scheduled', 'Completed'].includes(v.status)) booked.add(slot);
-        rows.push(row);
+        const invalid = {
+            date: () => !validDate(value),
+            time: () => !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?$/.test(value),
+            number: () => !/^\d{1,12}(?:\.\d{1,2})?$/.test(value),
+            email: () => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value),
+            select: () => !field.ref.split(',').some(option => option.toLowerCase() === value.toLowerCase()),
+            checkbox: () => !/^(?:true|yes|1)$/i.test(value),
+        }[field.type];
+        if (invalid?.()) errors.push('Check ' + field.label + '.');
     }
-    return { rows, errors };
+    return errors;
 }

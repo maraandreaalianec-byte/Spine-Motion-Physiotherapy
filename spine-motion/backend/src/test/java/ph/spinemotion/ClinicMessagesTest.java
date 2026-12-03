@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ClinicMessagesTest {
     private static final String ACTOR_QUERY =
-        "SELECT id,username,name,role,patient_id,active,clinical_notes_access FROM users WHERE id=? AND NOT must_change_password";
+        "SELECT id,username,name,role,patient_id,active,clinical_notes_access,session_version,birth_date,sex,mobile,email,address FROM users WHERE id=? AND NOT must_change_password";
     @Test
     void messagesExposeStoredUtcValuesAndSenderSide() throws Exception {
         var database = new MessagesJdbcTemplate("OWNER", null);
@@ -28,8 +28,8 @@ class ClinicMessagesTest {
         assertEquals(List.of(), api(database).records("messages", request()));
         assertTrue(database.messageQuery.contains("m.created_at AT TIME ZONE 'UTC' AS created_at"));
         assertTrue(database.messageQuery.contains("m.sender_side"));
-        assertTrue(database.messageQuery.contains("COALESCE(sender_user.name,m.sender) AS sender_name"));
-        assertTrue(database.messageQuery.contains("sender_user.role AS sender_role"));
+        assertTrue(database.messageQuery.contains("COALESCE(sender_user.name,m.former_sender_name,m.sender) AS sender_name"));
+        assertTrue(database.messageQuery.contains("COALESCE(sender_user.role,m.former_sender_role) AS sender_role"));
         assertTrue(database.messageQuery.contains("LEFT JOIN users sender_user ON sender_user.id=m.sender_id"));
         assertTrue(database.messageQuery.contains("CASE WHEN m.deleted_at IS NULL THEN m.message"));
         assertTrue(database.messageQuery.contains("COALESCE(m.sender_id=?,false) AS owned"));
