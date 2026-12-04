@@ -34,12 +34,12 @@ class ReminderApi {
     static final String ELIGIBLE_APPOINTMENT = """
         a.status IN ('Pending','Scheduled') AND (a.visit_date+a.visit_time) AT TIME ZONE 'Asia/Manila' > CURRENT_TIMESTAMP
         """;
-    private final ClinicApi clinic;
+    private final ClinicSupport support;
     private final JdbcTemplate db;
     private final String contact;
 
-    ReminderApi(ClinicApi clinic, JdbcTemplate db, @Value("${clinic.reminders.contact:}") String contact) {
-        this.clinic = clinic;
+    ReminderApi(ClinicSupport support, JdbcTemplate db, @Value("${clinic.reminders.contact:}") String contact) {
+        this.support = support;
         this.db = db;
         this.contact = contact.strip();
     }
@@ -164,7 +164,7 @@ class ReminderApi {
             SET status='Read',read_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
             WHERE id=? AND patient_id=? AND channel='In-App' AND status='Available' AND read_at IS NULL
             """, id, actor.get("patient_id"));
-        if (updated == 1) clinic.log(actor, "READ_APPOINTMENT_REMINDER", "appointment_reminder_deliveries", id, null, null);
+        if (updated == 1) support.log(actor, "READ_APPOINTMENT_REMINDER", "appointment_reminder_deliveries", id, null, null);
         return Map.of("ok", true);
     }
 
@@ -179,7 +179,7 @@ class ReminderApi {
     }
 
     private Map<String, Object> patient(HttpServletRequest request) {
-        var actor = clinic.actor(request);
+        var actor = support.actor(request);
         if (!"PATIENT".equals(actor.get("role")) || actor.get("patient_id") == null) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied");
         }
@@ -187,8 +187,8 @@ class ReminderApi {
     }
 
     private Map<String, Object> check(HttpServletRequest request, boolean write) {
-        var actor = clinic.actor(request);
-        clinic.access("reminders", actor, write);
+        var actor = support.actor(request);
+        support.access("reminders", actor, write);
         return actor;
     }
 }

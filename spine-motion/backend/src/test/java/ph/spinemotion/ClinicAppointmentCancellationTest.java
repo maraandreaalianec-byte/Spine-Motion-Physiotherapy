@@ -34,7 +34,7 @@ class ClinicAppointmentCancellationTest {
         var database = new CancellationJdbcTemplate("PATIENT", 3L);
 
         assertEquals(Map.of("ok", true, "status", "Cancelled"),
-            api(database).cancelPatientAppointment(12L, request()));
+            api(database).appointments.cancelPatientAppointment(12L, request()));
 
         assertEquals(2, database.updates.size());
         var update = database.updates.get(0);
@@ -53,13 +53,13 @@ class ClinicAppointmentCancellationTest {
     void cancellationRejectsOtherPatientsAndNonPatientAccounts() throws Exception {
         var otherPatient = new CancellationJdbcTemplate("PATIENT", 4L);
         var wrongOwner = assertThrows(ResponseStatusException.class,
-            () -> api(otherPatient).cancelPatientAppointment(12L, request()));
+            () -> api(otherPatient).appointments.cancelPatientAppointment(12L, request()));
         assertEquals(HttpStatus.FORBIDDEN, wrongOwner.getStatusCode());
         assertTrue(otherPatient.updates.isEmpty());
 
         var staff = new CancellationJdbcTemplate("STAFF", 3L);
         var wrongRole = assertThrows(ResponseStatusException.class,
-            () -> api(staff).cancelPatientAppointment(12L, request()));
+            () -> api(staff).appointments.cancelPatientAppointment(12L, request()));
         assertEquals(HttpStatus.FORBIDDEN, wrongRole.getStatusCode());
         assertTrue(staff.updates.isEmpty());
     }
@@ -70,7 +70,7 @@ class ClinicAppointmentCancellationTest {
             var database = new CancellationJdbcTemplate("PATIENT", 3L);
             database.appointment.put("status", status);
             var rejected = assertThrows(ResponseStatusException.class,
-                () -> api(database).cancelPatientAppointment(12L, request()));
+                () -> api(database).appointments.cancelPatientAppointment(12L, request()));
             assertEquals(HttpStatus.CONFLICT, rejected.getStatusCode());
             assertTrue(database.updates.isEmpty());
         }
@@ -82,7 +82,7 @@ class ClinicAppointmentCancellationTest {
         database.cancellationUpdateCount = 0;
 
         var rejected = assertThrows(ResponseStatusException.class,
-            () -> api(database).cancelPatientAppointment(12L, request()));
+            () -> api(database).appointments.cancelPatientAppointment(12L, request()));
 
         assertEquals(HttpStatus.CONFLICT, rejected.getStatusCode());
         assertEquals(1, database.updates.size());
@@ -95,15 +95,15 @@ class ClinicAppointmentCancellationTest {
         database.appointment.put("status", "Cancelled");
 
         var rejected = assertThrows(ResponseStatusException.class,
-            () -> api(database).edit("appointments", 12L, Map.of("status", "Scheduled"), request()));
+            () -> api(database).records.edit("appointments", 12L, Map.of("status", "Scheduled"), request()));
 
         assertEquals(HttpStatus.CONFLICT, rejected.getStatusCode());
         assertTrue(database.updates.isEmpty());
     }
 
-    private static ClinicApi api(CancellationJdbcTemplate database) throws Exception {
-        return new ClinicApi(database, new BCryptPasswordEncoder(),
-            JsonMapper.builder().findAndAddModules().build(), null,
+    private static ClinicApiFixture api(CancellationJdbcTemplate database) throws Exception {
+        return new ClinicApiFixture(database, new BCryptPasswordEncoder(),
+            JsonMapper.builder().findAndAddModules().build(),
             new HttpSessionSecurityContextRepository());
     }
 

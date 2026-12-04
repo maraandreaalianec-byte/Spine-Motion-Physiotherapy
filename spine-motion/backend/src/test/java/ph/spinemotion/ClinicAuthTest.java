@@ -44,7 +44,7 @@ class ClinicAuthTest {
         var request = new MockHttpServletRequest();
         var response = new MockHttpServletResponse();
 
-        var result = api.login(Map.of(
+        var result = api.auth.login(Map.of(
             "username", "test_patient",
             "password", "a fictional password",
             "portal", "patient"
@@ -60,13 +60,13 @@ class ClinicAuthTest {
         assertNotNull(session);
         var refreshedRequest = new MockHttpServletRequest();
         refreshedRequest.setSession(session);
-        assertEquals(7L, api.me(refreshedRequest).get("id"));
-        assertEquals("PATIENT", api.me(refreshedRequest).get("role"));
+        assertEquals(7L, api.auth.me(refreshedRequest).get("id"));
+        assertEquals("PATIENT", api.auth.me(refreshedRequest).get("role"));
 
-        api.logout(refreshedRequest);
+        api.auth.logout(refreshedRequest);
         assertThrows(IllegalStateException.class, () -> session.getAttribute("uid"));
         assertThrows(ResponseStatusException.class,
-            () -> api.me(new MockHttpServletRequest()));
+            () -> api.auth.me(new MockHttpServletRequest()));
     }
 
     @Test
@@ -78,7 +78,7 @@ class ClinicAuthTest {
         database.userByUsername = pending;
         var api = api(database, encoder);
         var request = new MockHttpServletRequest();
-        var response = api.login(Map.of("username", "TEST_PATIENT", "password", "123456", "portal", "patient"),
+        var response = api.auth.login(Map.of("username", "TEST_PATIENT", "password", "123456", "portal", "patient"),
             request, new MockHttpServletResponse());
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
@@ -87,9 +87,9 @@ class ClinicAuthTest {
         assertNull(session.getAttribute("uid"));
         assertNull(session.getAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY));
         assertTrue(database.updates.stream().noneMatch(sql -> sql.startsWith("UPDATE users SET failed_attempts=0")));
-        var denied = assertThrows(ResponseStatusException.class, () -> api.me(request));
+        var denied = assertThrows(ResponseStatusException.class, () -> api.auth.me(request));
         assertEquals(HttpStatus.UNAUTHORIZED, denied.getStatusCode());
-        api.cancelActivation(request);
+        api.auth.cancelActivation(request);
         assertThrows(IllegalStateException.class, () -> session.getAttribute("uid"));
     }
 
@@ -99,7 +99,7 @@ class ClinicAuthTest {
         database.usernameCount = 1;
         var api = api(database, new BCryptPasswordEncoder());
         var request = new MockHttpServletRequest();
-        var result = api.register(Map.of(
+        var result = api.auth.register(Map.of(
             "portal", "patient",
             "username", "existing_user",
             "password", "a fictional password",
@@ -122,7 +122,7 @@ class ClinicAuthTest {
         session.setAttribute("uid", 7L);
         request.setSession(session);
 
-        var rows = api.records("patients", request);
+        var rows = api.records.records("patients", request);
 
         assertEquals(12L, rows.get(0).get("id"));
         assertTrue(database.lastQuery.endsWith(" WHERE p.id=?"));
@@ -138,24 +138,24 @@ class ClinicAuthTest {
         var request = staffRequest();
 
         assertEquals("Current password is incorrect.", assertThrows(ResponseStatusException.class,
-            () -> api.password(Map.of("current", "incorrect fictional password",
+            () -> api.auth.password(Map.of("current", "incorrect fictional password",
                 "password", "new fictional password", "confirmPassword", "new fictional password"), request))
             .getReason());
         assertEquals("Passwords do not match.", assertThrows(ResponseStatusException.class,
-            () -> api.password(Map.of("current", "current fictional password",
+            () -> api.auth.password(Map.of("current", "current fictional password",
                 "password", "new fictional password", "confirmPassword", "different fictional password"), request))
             .getReason());
         assertEquals("New password must be different from your current password.", assertThrows(ResponseStatusException.class,
-            () -> api.password(Map.of("current", "current fictional password",
+            () -> api.auth.password(Map.of("current", "current fictional password",
                 "password", "current fictional password", "confirmPassword", "current fictional password"), request))
             .getReason());
         assertTrue(database.updates.stream().noneMatch(sql -> sql.startsWith("UPDATE users SET password_hash")));
 
-        api.password(Map.of("current", "current fictional password",
+        api.auth.password(Map.of("current", "current fictional password",
             "password", "new fictional password", "confirmPassword", "new fictional password"), request);
         assertTrue(encoder.matches("new fictional password",
             String.valueOf(database.userById.get("password_hash"))));
-        var login = api.login(Map.of("username", "test_staff", "password", "new fictional password",
+        var login = api.auth.login(Map.of("username", "test_staff", "password", "new fictional password",
             "portal", "clinic"), new MockHttpServletRequest(), new MockHttpServletResponse());
         assertEquals(HttpStatus.OK, login.getStatusCode());
     }
@@ -168,20 +168,20 @@ class ClinicAuthTest {
         byte[] image = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xd9};
         var upload = new MockMultipartFile("picture", "staff.jpg", "image/jpeg", image);
 
-        assertEquals(Map.of("ok", true), api.saveProfilePicture(upload, staffRequest()));
+        assertEquals(Map.of("ok", true), api.auth.saveProfilePicture(upload, staffRequest()));
         assertEquals(7L, database.profilePictureUserId);
-        var account = api.me(staffRequest());
+        var account = api.auth.me(staffRequest());
         assertEquals("Fictional Staff", account.get("name"));
         assertEquals("STAFF", account.get("role"));
         assertNotNull(account.get("profile_picture_updated_at"));
         assertEquals("image/jpeg", database.profilePictureRows.get(0).get("content_type"));
-        var response = api.profilePicture(staffRequest());
+        var response = api.auth.profilePicture(staffRequest());
         assertArrayEquals(image, response.getBody());
         assertEquals("nosniff", response.getHeaders().getFirst("X-Content-Type-Options"));
 
-        api.removeProfilePicture(staffRequest());
+        api.auth.removeProfilePicture(staffRequest());
         assertTrue(database.profilePictureRows.isEmpty());
-        assertNull(api.me(staffRequest()).get("profile_picture_updated_at"));
+        assertNull(api.auth.me(staffRequest()).get("profile_picture_updated_at"));
     }
 
     @Test
@@ -192,13 +192,13 @@ class ClinicAuthTest {
         var unsupported = new MockMultipartFile("picture", "document.txt", "text/plain", "not an image".getBytes());
         assertEquals("Unsupported image format. Use JPG, JPEG, PNG, or WebP.",
             assertThrows(ResponseStatusException.class,
-                () -> api.saveProfilePicture(unsupported, staffRequest())).getReason());
+                () -> api.auth.saveProfilePicture(unsupported, staffRequest())).getReason());
 
         byte[] oversizedBytes = new byte[5 * 1024 * 1024 + 1];
         var oversized = new MockMultipartFile("picture", "large.jpg", "image/jpeg", oversizedBytes);
         assertEquals("Choose a JPG, JPEG, PNG, or WebP image up to 5 MB.",
             assertThrows(ResponseStatusException.class,
-                () -> api.saveProfilePicture(oversized, staffRequest())).getReason());
+                () -> api.auth.saveProfilePicture(oversized, staffRequest())).getReason());
         assertTrue(database.updates.stream().noneMatch(sql -> sql.startsWith("INSERT INTO user_profile_pictures")));
     }
 
@@ -222,9 +222,9 @@ class ClinicAuthTest {
         return request;
     }
 
-    private static ClinicApi api(AuthJdbcTemplate database, BCryptPasswordEncoder encoder)
+    private static ClinicApiFixture api(AuthJdbcTemplate database, BCryptPasswordEncoder encoder)
             throws Exception {
-        return new ClinicApi(database, encoder, new JsonMapper(), null,
+        return new ClinicApiFixture(database, encoder, new JsonMapper(),
             new HttpSessionSecurityContextRepository());
     }
 

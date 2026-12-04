@@ -40,7 +40,7 @@ class ClinicAppointmentTest {
         database.serviceName = "Schroth Therapy";
         var api = api(database);
 
-        var result = api.create("appointments", appointment("42"), request(database));
+        var result = api.records.create("appointments", appointment("42"), request(database));
 
         assertEquals(101L, result.get("id"));
         assertTrue(database.preparedSql.contains("\"service_id\""));
@@ -53,14 +53,14 @@ class ClinicAppointmentTest {
     void appointmentCreationRejectsMissingAndDuplicateServiceRecords() throws Exception {
         var missingDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
         var missing = assertThrows(ResponseStatusException.class,
-            () -> api(missingDatabase).create("appointments", appointment("999"), request(missingDatabase)));
+            () -> api(missingDatabase).records.create("appointments", appointment("999"), request(missingDatabase)));
         assertEquals(HttpStatus.BAD_REQUEST, missing.getStatusCode());
         assertEquals(0, missingDatabase.preparedInsertCount);
 
         var duplicateDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
         duplicateDatabase.duplicateAppointmentServiceCount = 2;
         var duplicate = assertThrows(ResponseStatusException.class,
-            () -> api(duplicateDatabase).create("appointments", appointment("42"), request(duplicateDatabase)));
+            () -> api(duplicateDatabase).records.create("appointments", appointment("42"), request(duplicateDatabase)));
         assertEquals(HttpStatus.CONFLICT, duplicate.getStatusCode());
         assertEquals(0, duplicateDatabase.preparedInsertCount);
     }
@@ -71,7 +71,7 @@ class ClinicAppointmentTest {
         database.patientExistsCount = 0;
 
         var rejected = assertThrows(ResponseStatusException.class,
-            () -> api(database).create("appointments", appointment("42"), request(database)));
+            () -> api(database).records.create("appointments", appointment("42"), request(database)));
 
         assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
         assertEquals(0, database.preparedInsertCount);
@@ -85,7 +85,7 @@ class ClinicAppointmentTest {
             new String[]{"2026-11-28", "17:30"}
         )) {
             var database = new AppointmentJdbcTemplate("STAFF", "edit");
-            api(database).create("appointments", appointment("42", slot[0], slot[1]), request(database));
+            api(database).records.create("appointments", appointment("42", slot[0], slot[1]), request(database));
             assertEquals(1, database.preparedInsertCount);
         }
 
@@ -98,7 +98,7 @@ class ClinicAppointmentTest {
         )) {
             var database = new AppointmentJdbcTemplate("STAFF", "edit");
             var rejected = assertThrows(ResponseStatusException.class,
-                () -> api(database).create("appointments", appointment("42", slot[0], slot[1]), request(database)));
+                () -> api(database).records.create("appointments", appointment("42", slot[0], slot[1]), request(database)));
             assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
             assertEquals(0, database.preparedInsertCount);
         }
@@ -110,7 +110,7 @@ class ClinicAppointmentTest {
         database.user.put("patient_id", 3L);
 
         var rejected = assertThrows(ResponseStatusException.class,
-            () -> api(database).create("appointments", appointment("42", "2026-11-29", "09:00"), request(database)));
+            () -> api(database).records.create("appointments", appointment("42", "2026-11-29", "09:00"), request(database)));
 
         assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
         assertEquals(0, database.preparedInsertCount);
@@ -120,7 +120,7 @@ class ClinicAppointmentTest {
     void onlineMeetingLinksRequireSafeHttpsAndInClinicLinksAreDiscarded() throws Exception {
         var onlineDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
         var online = appointment("42", "2026-11-30", "18:00", "Online", "https://meet.google.com/abc-defg-hij");
-        api(onlineDatabase).create("appointments", online, request(onlineDatabase));
+        api(onlineDatabase).records.create("appointments", online, request(onlineDatabase));
         assertEquals("https://meet.google.com/abc-defg-hij", insertedValue(onlineDatabase, "meeting_link"));
 
         for (String unsafeLink : List.of("ftp://meet.example.com/room", "http://meet.example.com/room",
@@ -128,14 +128,14 @@ class ClinicAppointmentTest {
             var invalidDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
             var invalid = appointment("42", "2026-11-30", "18:00", "Online", unsafeLink);
             var rejected = assertThrows(ResponseStatusException.class,
-                () -> api(invalidDatabase).create("appointments", invalid, request(invalidDatabase)));
+                () -> api(invalidDatabase).records.create("appointments", invalid, request(invalidDatabase)));
             assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
             assertEquals(0, invalidDatabase.preparedInsertCount);
         }
 
         var clinicDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
         var inClinic = appointment("42", "2026-11-30", "18:00", "In clinic", "https://meet.example.com/unused");
-        api(clinicDatabase).create("appointments", inClinic, request(clinicDatabase));
+        api(clinicDatabase).records.create("appointments", inClinic, request(clinicDatabase));
         assertNull(insertedValue(clinicDatabase, "meeting_link"));
     }
 
@@ -145,7 +145,7 @@ class ClinicAppointmentTest {
         var online = appointment("42", "2026-11-30", "18:00", "Online", null);
 
         var rejected = assertThrows(ResponseStatusException.class,
-            () -> api(database).create("appointments", online, request(database)));
+            () -> api(database).records.create("appointments", online, request(database)));
 
         assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
         assertTrue(Objects.requireNonNull(rejected.getReason()).contains("Add the online consultation link"));
@@ -161,7 +161,7 @@ class ClinicAppointmentTest {
             "status", "Scheduled", "visit_type", "Online", "meeting_link", "https://meet.google.com/abc-defg-hij");
         for (String link : List.of(" https://zoom.us/j/123456 ", "")) {
             database.updateCalls.clear();
-            api(database).edit("appointments", 100L, Map.of("meeting_link", link), request(database));
+            api(database).records.edit("appointments", 100L, Map.of("meeting_link", link), request(database));
             var update = database.updateCalls.stream().filter(call -> call.sql.startsWith("UPDATE \"appointments\""))
                 .findFirst().orElseThrow();
             assertEquals("UPDATE \"appointments\" SET \"meeting_link\"=? WHERE id=?", update.sql);
@@ -177,7 +177,7 @@ class ClinicAppointmentTest {
         database.user.put("patient_id", 3L);
         database.appointmentRows = List.of(Map.of("id", 100L, "patient_id", 3L,
             "visit_date", "2026-11-30", "meeting_link", "https://zoom.us/j/123456"));
-        var rows = api(database).syncPatientAppointments(request(database));
+        var rows = api(database).appointments.syncPatientAppointments(request(database));
         assertEquals(database.appointmentRows, rows);
         assertTrue(database.lastReadQuery.contains("WHERE a.patient_id=?"));
         assertEquals(3L, database.lastReadPatient);
@@ -185,7 +185,7 @@ class ClinicAppointmentTest {
 
         var staff = new AppointmentJdbcTemplate("STAFF", "edit");
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
-            () -> api(staff).syncPatientAppointments(request(staff))).getStatusCode());
+            () -> api(staff).appointments.syncPatientAppointments(request(staff))).getStatusCode());
     }
 
     @Test
@@ -202,7 +202,7 @@ class ClinicAppointmentTest {
         existing.put("meeting_link", "https://meet.example.com/old-room");
         database.existingAppointment = existing;
 
-        api(database).edit("appointments", 100L, Map.of("reason", "Updated note"), request(database));
+        api(database).records.edit("appointments", 100L, Map.of("reason", "Updated note"), request(database));
 
         assertTrue(database.updateCalls.stream().anyMatch(call ->
             call.sql.contains("\"meeting_link\"=?") && updatedValue(call, "meeting_link") == null));
@@ -219,7 +219,7 @@ class ClinicAppointmentTest {
         );
         var api = api(database);
         var request = request(database);
-        assertEquals(Boolean.TRUE, api.edit("appointments", 100L,
+        assertEquals(Boolean.TRUE, api.records.edit("appointments", 100L,
             Map.of("visit_date", "2026-11-29", "visit_time", "09:00", "reason", "Note"), request).get("ok"));
 
         for (var change : List.<Map<String, Object>>of(
@@ -227,10 +227,10 @@ class ClinicAppointmentTest {
             Map.of("visit_date", "2026-11-30", "visit_time", "18:00")
         )) {
             var rejected = assertThrows(ResponseStatusException.class,
-                () -> api.edit("appointments", 100L, change, request));
+                () -> api.records.edit("appointments", 100L, change, request));
             assertTrue(Objects.requireNonNull(rejected.getReason()).contains("Enter the reason"));
         }
-        assertEquals(Boolean.TRUE, api.edit("appointments", 100L,
+        assertEquals(Boolean.TRUE, api.records.edit("appointments", 100L,
             Map.of("status", "Cancelled", "reason", "Patient called"), request).get("ok"));
     }
 
@@ -248,14 +248,14 @@ class ClinicAppointmentTest {
         );
 
         var rejectedReschedule = assertThrows(ResponseStatusException.class,
-            () -> api(database).edit("appointments", 100L, Map.of("visit_date", "2026-11-29"), request(database)));
+            () -> api(database).records.edit("appointments", 100L, Map.of("visit_date", "2026-11-29"), request(database)));
         assertEquals(HttpStatus.BAD_REQUEST, rejectedReschedule.getStatusCode());
         assertTrue(database.updateCalls.stream().noneMatch(call -> call.sql.startsWith("UPDATE \"appointments\"")));
 
         var conflictDatabase = new AppointmentJdbcTemplate("STAFF", "edit");
         conflictDatabase.appointmentConflictCount = 1;
         var conflict = assertThrows(ResponseStatusException.class,
-            () -> api(conflictDatabase).create("appointments", appointment("42"), request(conflictDatabase)));
+            () -> api(conflictDatabase).records.create("appointments", appointment("42"), request(conflictDatabase)));
         assertEquals(HttpStatus.BAD_REQUEST, conflict.getStatusCode());
         assertTrue(Objects.requireNonNull(conflict.getReason()).contains("time slot is already taken"));
         assertEquals(0, conflictDatabase.preparedInsertCount);
@@ -266,7 +266,7 @@ class ClinicAppointmentTest {
         for (String level : List.of("none", "view")) {
             var database = new AppointmentJdbcTemplate("STAFF", level);
             var denied = assertThrows(ResponseStatusException.class,
-                () -> api(database).create("appointments", appointment("42"), request(database)));
+                () -> api(database).records.create("appointments", appointment("42"), request(database)));
             assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
             assertEquals(0, database.preparedInsertCount);
         }
@@ -281,7 +281,7 @@ class ClinicAppointmentTest {
             "service_name", "Physical Therapy"
         ));
 
-        var rows = api(database).records("appointments", request(database));
+        var rows = api(database).records.records("appointments", request(database));
 
         assertEquals("Physical Therapy", rows.get(0).get("service_name"));
         assertTrue(database.lastReadQuery.contains("JOIN services s ON s.id=a.service_id"));
@@ -300,7 +300,7 @@ class ClinicAppointmentTest {
             "visit_type", "In clinic"
         );
 
-        var result = api(database).edit("appointments", 100L,
+        var result = api(database).records.edit("appointments", 100L,
             Map.of("service_id", "43"), request(database));
 
         assertEquals(Boolean.TRUE, result.get("ok"));
@@ -318,7 +318,7 @@ class ClinicAppointmentTest {
         var input = new LinkedHashMap<>(appointment("42"));
         input.put("expected_service_rate", "700.00");
         var error = assertThrows(ResponseStatusException.class,
-            () -> api(database).create("appointments", input, request(database)));
+            () -> api(database).records.create("appointments", input, request(database)));
         assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
         assertEquals(0, database.preparedInsertCount);
     }
@@ -330,7 +330,7 @@ class ClinicAppointmentTest {
         var input = Map.<String, Object>of("name", "Physical Therapy", "rate", "0");
 
         var denied = assertThrows(ResponseStatusException.class,
-            () -> api(database).create("services", input, request(database)));
+            () -> api(database).records.create("services", input, request(database)));
 
         assertEquals(HttpStatus.CONFLICT, denied.getStatusCode());
         assertEquals(0, database.preparedInsertCount);
@@ -341,7 +341,7 @@ class ClinicAppointmentTest {
         var database = new AppointmentJdbcTemplate("OWNER", "edit");
         database.patientAccounts = List.of(Map.of("id", 88L, "role", "PATIENT"));
 
-        var result = api(database).delete("patients", 3L, request(database));
+        var result = api(database).records.delete("patients", 3L, request(database));
 
         assertEquals(Boolean.TRUE, result.get("ok"));
         assertTrue(database.updateCalls.stream().anyMatch(call ->
@@ -361,14 +361,14 @@ class ClinicAppointmentTest {
     void staffCanDeletePatientsWithModuleAccessAndNeedsNoSeparateGrant() throws Exception {
         var noPatientAccess = new AppointmentJdbcTemplate("STAFF", "edit");
         var deniedNoAccess = assertThrows(ResponseStatusException.class,
-            () -> api(noPatientAccess).delete("patients", 3L, request(noPatientAccess)));
+            () -> api(noPatientAccess).records.delete("patients", 3L, request(noPatientAccess)));
         assertEquals(HttpStatus.FORBIDDEN, deniedNoAccess.getStatusCode());
         assertTrue(noPatientAccess.updateCalls.isEmpty());
 
         for (String level : List.of("view", "edit")) {
             var authorized = new AppointmentJdbcTemplate("STAFF", "edit");
             authorized.permissionRows.add(Map.of("module", "patients", "access_level", level));
-            assertEquals(Boolean.TRUE, api(authorized).delete("patients", 3L, request(authorized)).get("ok"));
+            assertEquals(Boolean.TRUE, api(authorized).records.delete("patients", 3L, request(authorized)).get("ok"));
             assertTrue(authorized.updateCalls.stream().anyMatch(call ->
                 call.sql.equals("DELETE FROM patients WHERE id=?")));
         }
@@ -380,7 +380,7 @@ class ClinicAppointmentTest {
         database.user.put("patient_id", 3L);
 
         var denied = assertThrows(ResponseStatusException.class,
-            () -> api(database).delete("patients", 3L, request(database)));
+            () -> api(database).records.delete("patients", 3L, request(database)));
 
         assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
         assertTrue(database.updateCalls.isEmpty());
@@ -395,7 +395,7 @@ class ClinicAppointmentTest {
             database.patientAccounts = List.of(Map.of("id", 88L, "role", "PATIENT"));
 
             assertEquals(Map.of("ok", true, "archived", true),
-                api(database).delete("patients", 3L, request(database)));
+                api(database).records.delete("patients", 3L, request(database)));
             assertEquals(2, database.updateCalls.size());
             assertTrue(database.updateCalls.get(0).sql.startsWith("UPDATE patients SET archived_at="));
             assertEquals(3L, database.updateCalls.get(0).arguments[0]);
@@ -413,20 +413,20 @@ class ClinicAppointmentTest {
         var database = new AppointmentJdbcTemplate("OWNER", "edit");
         var clinic = api(database);
         var confirmation = request(database);
-        assertEquals(Map.of("action", "delete"), clinic.previewPatientRemoval(3L, confirmation));
+        assertEquals(Map.of("action", "delete"), clinic.patients.previewPatientRemoval(3L, confirmation));
         assertTrue(database.updateCalls.isEmpty());
 
         database.patientDependencyCounts.put("messages", 1);
         confirmation.setParameter("patientAction", "delete");
-        var changed = assertThrows(ResponseStatusException.class, () -> clinic.delete("patients", 3L, confirmation));
+        var changed = assertThrows(ResponseStatusException.class, () -> clinic.records.delete("patients", 3L, confirmation));
         assertEquals(HttpStatus.CONFLICT, changed.getStatusCode());
         assertTrue(database.updateCalls.isEmpty());
-        assertEquals(Map.of("action", "archive"), clinic.previewPatientRemoval(3L, confirmation));
+        assertEquals(Map.of("action", "archive"), clinic.patients.previewPatientRemoval(3L, confirmation));
 
         database.patientDependencyCounts.clear();
         confirmation.setParameter("patientAction", "archive");
         assertEquals(HttpStatus.CONFLICT,
-            assertThrows(ResponseStatusException.class, () -> clinic.delete("patients", 3L, confirmation)).getStatusCode());
+            assertThrows(ResponseStatusException.class, () -> clinic.records.delete("patients", 3L, confirmation)).getStatusCode());
         assertTrue(database.updateCalls.isEmpty());
     }
 
@@ -435,7 +435,7 @@ class ClinicAppointmentTest {
         var database = new AppointmentJdbcTemplate("OWNER", "edit");
         database.patientArchived = true;
         assertEquals(Map.of("ok", true, "archived", true),
-            api(database).delete("patients", 3L, request(database)));
+            api(database).records.delete("patients", 3L, request(database)));
         assertTrue(database.updateCalls.isEmpty());
     }
 
@@ -447,11 +447,11 @@ class ClinicAppointmentTest {
         database.permissionRows.add(Map.of("module", "services", "access_level", "view"));
         database.permissionRows.add(Map.of("module", "patient_delete", "access_level", "none"));
         var request = request(database);
-        var proposed = new LinkedHashMap<>(api(database).getStaffPermissions(request));
+        var proposed = new LinkedHashMap<>(api(database).system.getStaffPermissions(request));
         assertFalse(proposed.containsKey("patient_delete"));
         proposed.put("patient_delete", "edit");
 
-        api(database).saveStaffPermissions(proposed, request);
+        api(database).system.saveStaffPermissions(proposed, request);
 
         assertTrue(database.updateCalls.stream().anyMatch(call ->
             call.sql.startsWith("UPDATE staff_permissions") && "appointments".equals(call.arguments[1])));
@@ -464,7 +464,7 @@ class ClinicAppointmentTest {
         for (var database : List.of(new AppointmentJdbcTemplate("OWNER", "none"),
                 new AppointmentJdbcTemplate("STAFF", "view"), new AppointmentJdbcTemplate("STAFF", "edit"))) {
             database.existingAppointment = Map.of("id", 12L, "patient_id", 3L);
-            assertTrue(api(database).delete("appointments", 12L, request(database)).get("ok"));
+            assertTrue(api(database).records.delete("appointments", 12L, request(database)).get("ok"));
             assertEquals(2, database.updateCalls.size());
             var deletion = database.updateCalls.get(0);
             assertEquals("DELETE FROM appointments WHERE id=?", deletion.sql);
@@ -481,13 +481,13 @@ class ClinicAppointmentTest {
         for (String level : List.of("view", "none", "edit")) {
             var database = new AppointmentJdbcTemplate("STAFF", level);
             var rejected = assertThrows(ResponseStatusException.class,
-                () -> api(database).delete("appointments", 12L, request(database)));
+                () -> api(database).records.delete("appointments", 12L, request(database)));
             assertEquals("none".equals(level) ? HttpStatus.FORBIDDEN : HttpStatus.NOT_FOUND, rejected.getStatusCode());
             assertTrue(database.updateCalls.isEmpty());
         }
         var patient = new AppointmentJdbcTemplate("PATIENT", "edit");
         var denied = assertThrows(ResponseStatusException.class,
-            () -> api(patient).delete("appointments", 12L, request(patient)));
+            () -> api(patient).records.delete("appointments", 12L, request(patient)));
         assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
         assertTrue(patient.updateCalls.isEmpty());
     }
@@ -501,7 +501,7 @@ class ClinicAppointmentTest {
             database.existingAppointment = Map.of("id", 12L, "patient_id", 3L);
             database.patientDependencyCounts.put(dependency.getKey(), 1);
             var blocked = assertThrows(ResponseStatusException.class,
-                () -> api(database).delete("appointments", 12L, request(database)));
+                () -> api(database).records.delete("appointments", 12L, request(database)));
             assertEquals(HttpStatus.CONFLICT, blocked.getStatusCode());
             assertTrue(Objects.requireNonNull(blocked.getReason()).contains(dependency.getValue()));
             assertTrue(database.updateCalls.isEmpty());
@@ -549,8 +549,8 @@ class ClinicAppointmentTest {
         return null;
     }
 
-    private static ClinicApi api(AppointmentJdbcTemplate database) throws Exception {
-        return new ClinicApi(database, new BCryptPasswordEncoder(), JsonMapper.builder().findAndAddModules().build(), null,
+    private static ClinicApiFixture api(AppointmentJdbcTemplate database) throws Exception {
+        return new ClinicApiFixture(database, new BCryptPasswordEncoder(), JsonMapper.builder().findAndAddModules().build(),
             new HttpSessionSecurityContextRepository());
     }
 

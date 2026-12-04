@@ -25,7 +25,7 @@ class ClinicMessagesTest {
     void messagesExposeStoredUtcValuesAndSenderSide() throws Exception {
         var database = new MessagesJdbcTemplate("OWNER", null);
 
-        assertEquals(List.of(), api(database).records("messages", request()));
+        assertEquals(List.of(), api(database).records.records("messages", request()));
         assertTrue(database.messageQuery.contains("m.created_at AT TIME ZONE 'UTC' AS created_at"));
         assertTrue(database.messageQuery.contains("m.sender_side"));
         assertTrue(database.messageQuery.contains("COALESCE(sender_user.name,m.former_sender_name,m.sender) AS sender_name"));
@@ -42,7 +42,7 @@ class ClinicMessagesTest {
     void patientSyncIsRestrictedToTheirOwnConversation() throws Exception {
         var database = new MessagesJdbcTemplate("PATIENT", 42L);
 
-        assertEquals(List.of(), api(database).syncMessages(999L, request()));
+        assertEquals(List.of(), api(database).messages.syncMessages(999L, request()));
 
         assertTrue(database.messageQuery.endsWith("AND m.patient_id=? ORDER BY m.id"));
         assertEquals(List.of(9L, 9L, 42L), database.queryArguments);
@@ -55,7 +55,7 @@ class ClinicMessagesTest {
         var api = api(database);
 
         assertEquals(Map.of("updated", 2),
-            api.markMessagesDelivered(Map.of("message_ids", List.of(10L, 11L)), request()));
+            api.messages.markMessagesDelivered(Map.of("message_ids", List.of(10L, 11L)), request()));
         var delivered = database.updates.get(0);
         assertTrue(delivered.sql.contains("delivered_at=COALESCE(m.delivered_at,CURRENT_TIMESTAMP)"));
         assertTrue(delivered.sql.contains("m.sender_side=? AND m.deleted_at IS NULL"));
@@ -66,7 +66,7 @@ class ClinicMessagesTest {
         assertArrayEquals(new Object[]{10L, 11L, "CLINIC", 9L, 42L}, delivered.arguments);
 
         assertEquals(Map.of("updated", 2),
-            api.markMessagesSeen(Map.of("message_ids", List.of(10L, 11L)), request()));
+            api.messages.markMessagesSeen(Map.of("message_ids", List.of(10L, 11L)), request()));
         var seen = database.updates.get(1);
         assertTrue(seen.sql.contains("seen_at=COALESCE(m.seen_at,CURRENT_TIMESTAMP)"));
         assertTrue(seen.sql.contains("m.sender_side=?"));
@@ -80,7 +80,7 @@ class ClinicMessagesTest {
     void clinicSideAcknowledgesPatientMessagesAsDelivered() throws Exception {
         var database = new MessagesJdbcTemplate("OWNER", null);
 
-        assertEquals(Map.of("updated", 2), api(database).markMessagesDelivered(
+        assertEquals(Map.of("updated", 2), api(database).messages.markMessagesDelivered(
             Map.of("message_ids", List.of(20L)), request()));
 
         var update = database.updates.get(0);
@@ -95,16 +95,16 @@ class ClinicMessagesTest {
         var api = api(database);
 
         assertEquals(400, assertThrows(ResponseStatusException.class,
-            () -> api.markMessagesSeen(Map.of(), request())).getStatusCode().value());
+            () -> api.messages.markMessagesSeen(Map.of(), request())).getStatusCode().value());
         assertEquals(400, assertThrows(ResponseStatusException.class,
-            () -> api.markMessagesDelivered(
+            () -> api.messages.markMessagesDelivered(
                 Map.of("message_ids", java.util.Collections.nCopies(101, 2L)), request()))
             .getStatusCode().value());
         assertTrue(database.updates.isEmpty());
     }
 
-    private static ClinicApi api(MessagesJdbcTemplate database) throws Exception {
-        return new ClinicApi(database, new BCryptPasswordEncoder(), JsonMapper.builder().build(), null,
+    private static ClinicApiFixture api(MessagesJdbcTemplate database) throws Exception {
+        return new ClinicApiFixture(database, new BCryptPasswordEncoder(), JsonMapper.builder().build(),
             new HttpSessionSecurityContextRepository());
     }
 

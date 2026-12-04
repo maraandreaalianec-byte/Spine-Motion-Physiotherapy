@@ -23,7 +23,7 @@ class ClinicHealthTest {
     void reportsUnavailableDatabase() throws Exception {
         var db = new ReadinessJdbcTemplate();
         db.databaseAvailable = false;
-        var response = new ClinicApi(db, null, new JsonMapper(), null, null).health();
+        var response = new ClinicSystemApi(db, null).health();
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
         var body = Objects.requireNonNull(response.getBody());
         assertEquals(true, body.get("backend"));
@@ -35,7 +35,7 @@ class ClinicHealthTest {
     void reportsMissingSchema() throws Exception {
         var db = new ReadinessJdbcTemplate();
         db.schemaExists = false;
-        var response = new ClinicApi(db, null, new JsonMapper(), null, null).health();
+        var response = new ClinicSystemApi(db, null).health();
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
         var body = Objects.requireNonNull(response.getBody());
         assertEquals(true, body.get("database"));
@@ -45,7 +45,7 @@ class ClinicHealthTest {
     @Test
     void reportsReadyOnlyWhenAllRequiredTablesAreAccessible() throws Exception {
         var db = new ReadinessJdbcTemplate();
-        var api = new ClinicApi(db, null, new JsonMapper(), null, null);
+        var api = new ClinicSystemApi(db, null);
         var response = api.health();
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(true, Objects.requireNonNull(response.getBody()).get("ready"));

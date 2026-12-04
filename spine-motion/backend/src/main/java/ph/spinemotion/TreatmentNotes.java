@@ -2,6 +2,7 @@ package ph.spinemotion;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 import org.jspecify.annotations.Nullable;
 
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /** JDBC operations for treatment notes. Mutations run in the API's transaction. */
+@Component
 final class TreatmentNotes {
     private static final ZoneId MANILA = ZoneId.of("Asia/Manila");
     private static final String SELECT_NOTE = """

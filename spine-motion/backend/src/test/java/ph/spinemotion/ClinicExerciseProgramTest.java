@@ -27,7 +27,7 @@ class ClinicExerciseProgramTest {
         var api = api(database);
 
         var payload = validProgramPayload(1L, null, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-        var result = api.create("programs", payload, request(database));
+        var result = api.records.create("programs", payload, request(database));
 
         assertEquals(201L, result.get("id"));
         assertTrue(database.preparedSql.contains("\"exercise_id\""));
@@ -46,7 +46,7 @@ class ClinicExerciseProgramTest {
         payload.put("custom_exercise_category", "Fixture");
         payload.put("custom_exercise_instructions", "Reusable instruction");
         payload.put("repetitions", "10 per leg");
-        var result = api.create("programs", payload, request(database));
+        var result = api.records.create("programs", payload, request(database));
 
         assertEquals(201L, result.get("id"));
         assertTrue(database.preparedSql.contains("\"custom_exercise_name\""));
@@ -67,7 +67,7 @@ class ClinicExerciseProgramTest {
         var api = api(database);
 
         var payload = validProgramPayload(null, "   ", null);
-        var ex = assertThrows(ResponseStatusException.class, () -> api.create("programs", payload, request(database)));
+        var ex = assertThrows(ResponseStatusException.class, () -> api.records.create("programs", payload, request(database)));
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
     }
 
@@ -77,7 +77,7 @@ class ClinicExerciseProgramTest {
         var api = api(database);
 
         var payload = validProgramPayload(null, "Others:", null);
-        var ex = assertThrows(ResponseStatusException.class, () -> api.create("programs", payload, request(database)));
+        var ex = assertThrows(ResponseStatusException.class, () -> api.records.create("programs", payload, request(database)));
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
         assertEquals("Enter a valid exercise name", ex.getReason());
     }
@@ -100,7 +100,7 @@ class ClinicExerciseProgramTest {
 
         for (String url : invalidUrls) {
             var payload = validProgramPayload(1L, null, url);
-            var ex = assertThrows(ResponseStatusException.class, () -> api.create("programs", payload, request(database)));
+            var ex = assertThrows(ResponseStatusException.class, () -> api.records.create("programs", payload, request(database)));
             assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
             assertEquals("Please enter a valid HTTPS exercise video URL.", ex.getReason());
         }
@@ -112,7 +112,7 @@ class ClinicExerciseProgramTest {
         var api = api(database);
 
         var payload = validProgramPayload(1L, null, "");
-        var result = api.create("programs", payload, request(database));
+        var result = api.records.create("programs", payload, request(database));
         assertEquals(201L, result.get("id"));
     }
 
@@ -122,7 +122,7 @@ class ClinicExerciseProgramTest {
         var api = api(database);
 
         var payload = validProgramPayload(1L, null, null);
-        var ex = assertThrows(ResponseStatusException.class, () -> api.create("programs", payload, request(database)));
+        var ex = assertThrows(ResponseStatusException.class, () -> api.records.create("programs", payload, request(database)));
         assertEquals(HttpStatus.FORBIDDEN, ex.getStatusCode());
     }
 
@@ -132,7 +132,7 @@ class ClinicExerciseProgramTest {
         var api = api(database);
 
         var payload = validProgramPayload(1L, null, null);
-        var ex = assertThrows(ResponseStatusException.class, () -> api.create("programs", payload, request(database)));
+        var ex = assertThrows(ResponseStatusException.class, () -> api.records.create("programs", payload, request(database)));
         assertEquals(HttpStatus.FORBIDDEN, ex.getStatusCode());
     }
 
@@ -142,13 +142,13 @@ class ClinicExerciseProgramTest {
         database.libraryAccess = "view";
         var api = api(database);
         var payload = validProgramPayload(null, "  Existing   Exercise  ", null);
-        var result = api.create("programs", payload, request(database));
+        var result = api.records.create("programs", payload, request(database));
 
         assertTrue(Boolean.TRUE.equals(result.get("exercise_reused")));
         assertEquals(73L, database.lastValues.get("exercise_id"));
         assertTrue(database.exerciseValues.isEmpty());
         payload.put("custom_exercise_name", "Unsaved exercise");
-        var error = assertThrows(ResponseStatusException.class, () -> api.create("programs", payload, request(database)));
+        var error = assertThrows(ResponseStatusException.class, () -> api.records.create("programs", payload, request(database)));
         assertEquals(HttpStatus.FORBIDDEN, error.getStatusCode());
     }
 
@@ -169,8 +169,8 @@ class ClinicExerciseProgramTest {
         return map;
     }
 
-    private static ClinicApi api(ExerciseTestJdbcTemplate database) throws Exception {
-        return new ClinicApi(database, new BCryptPasswordEncoder(), JsonMapper.builder().findAndAddModules().build(), null,
+    private static ClinicApiFixture api(ExerciseTestJdbcTemplate database) throws Exception {
+        return new ClinicApiFixture(database, new BCryptPasswordEncoder(), JsonMapper.builder().findAndAddModules().build(),
             new HttpSessionSecurityContextRepository());
     }
 
