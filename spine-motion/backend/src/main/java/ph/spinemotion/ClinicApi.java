@@ -1991,7 +1991,8 @@ public class ClinicApi {
             SELECT recurring_due_date FROM expenses
             WHERE recurring_id=? AND recurring_due_date IS NOT NULL
             """, java.sql.Date.class, recurringId).stream()
-            .map(java.sql.Date::toLocalDate).collect(java.util.stream.Collectors.toSet());
+            .map(date -> Objects.requireNonNull(date).toLocalDate())
+            .collect(java.util.stream.Collectors.toSet());
     }
 
     private LocalDate nextUnpaidOccurrence(LocalDate start, String frequency, int anchorDay,
@@ -2028,7 +2029,6 @@ public class ClinicApi {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Select an unpaid scheduled occurrence that is due.");
         }
         boolean archived = truth(schedule.get("archived"));
-        boolean active = truth(schedule.get("active"));
         LocalDate archivedOn = localDate(schedule.get("archived_on"));
         List<RecurringPause> pauses = recurringPausePeriods(recurringId);
         for (RecurringPause pause : pauses) {
@@ -2206,16 +2206,15 @@ public class ClinicApi {
         if (historicalBatch) row("SELECT id FROM categories WHERE id=? FOR SHARE", values.get("category_id"));
         else requireActiveExpenseCategory(values.get("category_id"));
         Map<String, Object> schedule = null;
-        LocalDate oldNextDue = null;
         if (recurringId != null) {
             schedule = row("SELECT * FROM recurring WHERE id=? FOR UPDATE", recurringId);
             requireUnpaidRecurringOccurrence(schedule, Objects.requireNonNull(localDate(values.get("recurring_due_date"))));
-            oldNextDue = Objects.requireNonNull(localDate(schedule.get("next_due")));
         }
         long expenseId = insert("expenses", values);
         log(actor, "CREATE", "expenses", expenseId, null, safe(values));
         if (upload != null) saveExpenseReceipt(actor, expenseId, upload);
-        if (schedule != null) {
+        if (recurringId != null && schedule != null) {
+            LocalDate oldNextDue = Objects.requireNonNull(localDate(schedule.get("next_due")));
             LocalDate endDate = localDate(schedule.get("end_date"));
             LocalDate archivedOn = localDate(schedule.get("archived_on"));
             if (truth(schedule.get("archived")) && archivedOn != null
@@ -2707,14 +2706,18 @@ public class ClinicApi {
     }
 
     private record ImportPlan(String revision, List<ImportRow> rows) {
-        boolean ready() { return rows.stream().allMatch(ImportRow::ready); }
+        private static boolean rowReady(@Nullable ImportRow row) {
+            return Objects.requireNonNull(row).ready();
+        }
+
+        boolean ready() { return rows.stream().allMatch(ImportPlan::rowReady); }
         long count(String kind) {
             return rows.stream().filter(row -> row.issues().stream().anyMatch(issue -> kind.equals(issue.kind()))).count();
         }
         Map<String, Object> report() {
             var reportRows = rows.stream().map(row -> Map.of("line", row.line(), "ready", row.ready(),
                 "issues", row.issues(), "references", row.references())).toList();
-            long valid = rows.stream().filter(ImportRow::ready).count();
+            long valid = rows.stream().filter(ImportPlan::rowReady).count();
             return Map.of("revision", revision, "ready", ready(), "rows", reportRows, "total", rows.size(),
                 "valid", valid, "invalid", rows.size() - valid, "warnings", count("warning"),
                 "duplicates", count("duplicate"), "unresolved", count("reference"));
@@ -2940,7 +2943,10 @@ public class ClinicApi {
                     }
                     for (String key : keys) seen.put(key, csvRow.line());
                     if ("payments".equals(type)) {
-                        paid.merge(id(values.get("bill_id")), paymentAmount(values.get("amount")), BigDecimal::add);
+                        long billId = id(values.get("bill_id"));
+                        BigDecimal amount = paymentAmount(values.get("amount"));
+                        BigDecimal previous = paid.get(billId);
+                        paid.put(billId, previous == null ? amount : previous.add(amount));
                     }
                 } catch (ResponseStatusException e) {
                     issues.add(new ImportIssue(e instanceof ImportDuplicate ? "duplicate" : "error",
