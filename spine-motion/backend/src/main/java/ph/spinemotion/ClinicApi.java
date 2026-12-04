@@ -39,6 +39,10 @@ import java.sql.PreparedStatement;
 
 @RestController
 @RequestMapping("/api")
+/**
+ * Direct JDBC REST API for the clinic system. This class keeps existing SQL operations,
+ * transactions, endpoint mappings, authorization checks, and feature behavior together.
+ */
 public class ClinicApi {
     private static final ZoneId CLINIC_TIME_ZONE = ZoneId.of("Asia/Manila");
     private static final String INVALID_RECURRING_AMOUNT =
@@ -152,6 +156,9 @@ public class ClinicApi {
     }
 
     // Public readiness check: no patient information or connection details are returned.
+    // ==================================================
+    // HEALTH, AUTHENTICATION, AND SESSION MANAGEMENT
+    // ==================================================
     @GetMapping("/health")
     public ResponseEntity<Map<String, Object>> health() {
         boolean database = false;
@@ -613,6 +620,9 @@ public class ClinicApi {
 
     // Staff permissions are saved in PostgreSQL and reloaded for every request.
     // Account management and audit history are restricted to the owner.
+    // ==================================================
+    // USER MANAGEMENT AND STAFF PERMISSIONS
+    // ==================================================
     private Map<String, String> staffPermissions() {
         var permissions = new TreeMap<String, String>();
         for (var entry : db.queryForList("SELECT module, access_level FROM staff_permissions")) {
@@ -766,6 +776,9 @@ public class ClinicApi {
         LEFT JOIN user_profile_pictures picture ON picture.user_id=patient_user.id
         """;
 
+    // ==================================================
+    // SECURE MESSAGING
+    // ==================================================
     private List<Map<String, Object>> visibleMessages(Map<String, Object> actor, @Nullable Long patientId, boolean ascending) {
         String sql = """
             SELECT m.id,m.patient_id,
@@ -802,6 +815,9 @@ public class ClinicApi {
             Objects.toString(((Map<?, ?>) actor.get("permissions")).get(module), "none"));
     }
 
+    // ==================================================
+    // INCOME, EXPENSES, BILLING, AND PAYMENT PROCESSING
+    // ==================================================
     private String incomeQuery(Map<String, Object> actor) {
         boolean details = owner(actor) || (staffCanRead(actor, "payments") && staffCanRead(actor, "bills"));
         String paymentDetails = details ? """
@@ -1133,6 +1149,9 @@ public class ClinicApi {
         return result;
     }
 
+    // ==================================================
+    // TREATMENT NOTES AND PATIENT CLINICAL SUMMARY
+    // ==================================================
     @GetMapping("/records/notes")
     public List<Map<String, Object>> notes(@RequestParam(name = "patientId", required = false) Long patientId,
         HttpServletRequest request) {
@@ -1142,6 +1161,9 @@ public class ClinicApi {
         return treatmentNotes.list(patientId);
     }
 
+    // ==================================================
+    // EXERCISE LIBRARY AND HOME EXERCISE PROGRAMS
+    // ==================================================
     @GetMapping("/records/programs/names")
     public List<String> exerciseProgramNames(HttpServletRequest request) {
         access("programs", actor(request), true);
@@ -2036,6 +2058,9 @@ public class ClinicApi {
         throw new ResponseStatusException(HttpStatus.CONFLICT, "Select a valid scheduled occurrence.");
     }
 
+    // ==================================================
+    // EXPENSE AND RECURRING EXPENSE PROCESSING
+    // ==================================================
     @PostMapping(path = "/records/expenses", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Transactional(rollbackFor = java.io.IOException.class)
     public Map<String, Object> createExpenseWithReceipt(@RequestPart("record") Map<String, Object> record,
@@ -2601,6 +2626,9 @@ public class ClinicApi {
         return Map.of("id", paymentId, "bill", financeDates(row(select("bills") + " WHERE b.id=?", billId)), "replayed", replayed);
     }
 
+    // ==================================================
+    // PREVIOUS RECORDS IMPORT
+    // ==================================================
     private static final Set<String> IMPORT_TYPES = Set.of(
         "patients", "services", "appointments", "expenses", "income", "categories", "notes", "bills", "payments");
     private static final List<String> IMPORT_ORDER = List.of(
@@ -3442,6 +3470,9 @@ public class ClinicApi {
             "A matching record already exists. Review the source and existing record before entering a distinct transaction.");
     }
 
+    // ==================================================
+    // GENERIC RECORD CREATION, UPDATES, AND REMOVALS
+    // ==================================================
     @PostMapping("/records/{t}")
     @Transactional
     public Map<String, Object> create(@PathVariable
@@ -4050,6 +4081,9 @@ public class ClinicApi {
         }
     }
 
+    // ==================================================
+    // AUDIT LOG AND GLOBAL EXCEPTION RESPONSE HANDLING
+    // ==================================================
     @GetMapping("/audit")
     public List<Map<String, Object>> audit(HttpServletRequest r) {
         var a = actor(r);
